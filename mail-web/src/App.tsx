@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
-import { Toaster } from 'sonner'
+import { toast, Toaster } from 'sonner'
 import { api, ApiError, setUnauthorizedHandler, type UserInfo, type WebsiteConfig } from '@/lib/api'
 import { type Lang } from '@/lib/i18n'
 import { ThemeProvider, useTheme } from '@/lib/theme'
+import { syncAppearance } from '@/lib/appearance-sync'
 import { LoginScreen } from '@/components/LoginScreen'
 import { SiteNoticeHost, showSiteNotice } from '@/components/auth/SiteNotice'
 import { captureReauthorization, discardOAuthCallback } from '@/components/auth/oauth'
@@ -43,11 +44,14 @@ function AppShell() {
   const [booting, setBooting] = useState(true)
   const [bootFailed, setBootFailed] = useState(false)
   const bootId = useRef(0)
+  const appearance = useRef<ReturnType<typeof syncAppearance> | null>(null)
   const [config, setConfig] = useState<WebsiteConfig | null>(null)
   const [user, setUser] = useState<UserInfo | null>(null)
 
   const bootstrap = useCallback(async () => {
     const id = ++bootId.current
+    appearance.current?.stop()
+    appearance.current = null
     setBooting(true)
     setBootFailed(false)
     try {
@@ -60,7 +64,14 @@ function AppShell() {
       if (token) {
         try {
           const info = await api.getUserInfo()
-          if (id === bootId.current && token === localStorage.getItem('token')) setUser(info)
+          const current = () => id === bootId.current && token === localStorage.getItem('token')
+          if (!current()) return
+          appearance.current = syncAppearance(info, current, api.saveAppearance, () => {
+            const lang = localStorage.getItem('kmail_lang') || navigator.language
+            toast.warning(lang.startsWith('zh') ? '外观已在本机生效，未能同步到账号。' : 'Appearance applied locally. Could not sync to your account.',
+              { id: 'appearance-sync-error' })
+          })
+          setUser(info)
         } catch (error) {
           if (id !== bootId.current) return
           if (!(error instanceof ApiError && error.code === 401)) throw error
@@ -108,6 +119,8 @@ function AppShell() {
     window.addEventListener('storage', onStorage)
     window.addEventListener('pageshow', onPageShow)
     return () => {
+      bootId.current++
+      appearance.current?.stop()
       window.removeEventListener('storage', onStorage)
       window.removeEventListener('pageshow', onPageShow)
     }
@@ -134,7 +147,8 @@ function AppShell() {
     const token = localStorage.getItem('token')
     try {
       // 注销账户已撤销会话并清掉本地令牌，无需再次请求退出。
-      if (token) await api.logout()
+      await appearance.current?.settled()
+      if (token && token === localStorage.getItem('token')) await api.logout()
     } catch {
       // ignore
     }

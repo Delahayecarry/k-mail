@@ -33,6 +33,7 @@ const en = {
 	oauthDisabled: 'This OAuth login is not enabled',
 	passwordLoginDisabled: 'Password sign-in and registration are off. Use a passkey or a linked sign-in provider.',
 	identityRequired: 'Verify your identity to continue.',
+	invalidAppearance: 'Invalid appearance settings. Refresh the page and try again.',
 	identityMismatch: 'Could not verify your identity. Authorize again with a provider account linked to this account.',
 	daySendLimit: 'Daily send limit reached',
 	totalSendLimit: 'Total send limit reached',

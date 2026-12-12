@@ -2,7 +2,7 @@
 // 放在独立文件里而不是内联在 index.html：页面 CSP 的 script-src 不允许内联脚本。
 (function () {
   try {
-    var mode = localStorage.getItem('kmail_theme') || 'light';
+    var mode = localStorage.getItem('kmail_theme') || 'system';
     var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     var isDark = mode === 'dark' || (mode === 'system' && sysDark);
     var root = document.documentElement;

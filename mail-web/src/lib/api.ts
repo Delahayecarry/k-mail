@@ -1,4 +1,5 @@
 import type { ActionLink } from '../../../shared/action-link'
+import type { Appearance } from '../../../shared/appearance.mts'
 import type {
   AuthenticationResponseJSON, RegistrationResponseJSON,
   PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON,
@@ -71,6 +72,8 @@ export interface AccountItem {
 
 export interface UserInfo {
   userId: number
+  /** null 表示尚未保存，缺失表示当前无法读取。 */
+  appearance?: Appearance | null
   email: string
   name: string
   account: AccountItem
@@ -310,6 +313,10 @@ export const api = {
   logout: () => request('/logout', { method: 'DELETE', silent: true }),
 
   getUserInfo: () => request<UserInfo>('/my/loginUserInfo', { timeout: 15000 }),
+
+  saveAppearance: (appearance: Appearance, initial: boolean) => request<Appearance>('/my/appearance', {
+    method: 'PUT', params: { initial: initial ? 1 : undefined }, body: appearance, keepalive: true, timeout: 5000,
+  }),
 
   getAccounts: (cursor: AccountItem | null, focus: number, signal: AbortSignal,
     options: { kind?: string; q?: string; suggest?: number; lookup?: number } = {}) =>

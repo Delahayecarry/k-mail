@@ -75,7 +75,7 @@ const DICT = {
     noMatch: '未找到匹配的设置分组',
     instantApply: '改动会自动保存并立即生效',
     secAppearance: '外观',
-    secAppearanceDesc: '邮箱侧栏布局、主题、强调色、字号与界面材质',
+    secAppearanceDesc: '主题、强调色、材质和字号随账号同步，侧栏布局保存在本机',
     secReading: '阅读与布局',
     secReadingDesc: '邮件工作台的侧栏与 HTML 邮件显示方式',
     secProfile: '账户与安全',
@@ -180,7 +180,7 @@ const DICT = {
     noMatch: 'No matching settings section',
     instantApply: 'Changes are saved and applied instantly',
     secAppearance: 'Appearance',
-    secAppearanceDesc: 'Mailbox layout, theme, accent color, text size and surface material',
+    secAppearanceDesc: 'Themes, accents, materials and text size sync to your account. Sidebar layout stays on this device.',
     secReading: 'Reading & Layout',
     secReadingDesc: 'Mailbox rail and how HTML emails are displayed',
     secProfile: 'Account & Security',
@@ -407,12 +407,14 @@ export default function AccountSettingsPage({
   const resetAppearance = () => {
     const prevPrefs = { ...uiPrefs }
     const prevMode = mode
+    const session = localStorage.getItem('token')
     resetUiPreferences()
     setMode(DEFAULT_THEME_MODE)
     toast.success(tt('resetToast'), {
       action: {
         label: tt('undo'),
         onClick: () => {
+          if (session !== localStorage.getItem('token')) return
           updateUiPreferences(prevPrefs)
           setMode(prevMode)
         },

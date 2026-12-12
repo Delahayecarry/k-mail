@@ -33,6 +33,7 @@ const zh = {
 	oauthDisabled: '该 OAuth 登录未启用',
 	passwordLoginDisabled: '本站已关闭密码登录和密码注册，请使用通行密钥或已关联的第三方账号',
 	identityRequired: '请先验证当前账号的身份',
+	invalidAppearance: '外观设置无效，请刷新页面后重试',
 	identityMismatch: '第三方身份验证未通过，请使用当前账号已关联的第三方账号重新授权',
 	daySendLimit: '发送次数已到达每日限制',
 	totalSendLimit: '发送次数已到达限制',

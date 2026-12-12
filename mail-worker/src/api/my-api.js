@@ -1,12 +1,26 @@
 import app from '../hono/hono';
 import userService from '../service/user-service';
+import userAppearance from '../service/user-appearance-service';
 import result from '../model/result';
 import userContext from '../security/user-context';
 
 app.get('/my/loginUserInfo', async (c) => {
-	const user = await userService.loginUserInfo(c, userContext.getUserId(c));
-	if (c.get('apiKeyScopes')) user.permKeys = c.get('apiKeyScopes');
+	const scopes = c.get('apiKeyScopes');
+	const [user, appearance] = await Promise.all([
+		userService.loginUserInfo(c, userContext.getUserId(c)),
+		// 读取失败时省略字段，避免客户端将本地默认值当作首次迁移覆盖云端。
+		scopes ? undefined : userAppearance.get(c).catch(() => {
+			console.warn('Unable to load account appearance');
+		}),
+	]);
+	if (scopes) user.permKeys = scopes;
+	if (appearance !== undefined) user.appearance = appearance;
 	return c.json(result.ok(user));
+});
+
+app.put('/my/appearance', async (c) => {
+	const value = await c.req.json().catch(() => null);
+	return c.json(result.ok(await userAppearance.save(c, value, c.req.query('initial') === '1')));
 });
 
 app.put('/my/resetPassword', async (c) => {

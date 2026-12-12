@@ -1,62 +1,12 @@
 import { useSyncExternalStore } from 'react'
+import { APPEARANCE_OPTIONS, type Appearance } from '../../../shared/appearance.mts'
 
-export type VisualStylePref = 'liquidGlass' | 'frostedCrystal' | 'crispStudio'
-
-export type DarkColorThemeId =
-  | 'midnight'
-  | 'sky'
-  | 'raycastDark'
-  | 'sunset'
-  | 'aurora'
-  | 'crimson'
-  | 'oledPitch'
-  | 'claudeDark'
-  | 'chatgptDark'
-  | 'githubDark'
-  | 'linearDark'
-  | 'nordDark'
-  | 'draculaDark'
-  | 'mochaDark'
-  | 'appleDark'
-  | 'googleDark'
-  | 'fluentDark'
-  | 'vercelDark'
-  | 'discordDark'
-  | 'spotifyDark'
-  | 'xDark'
-  | 'netflixDark'
-
-export type LightColorThemeId =
-  | 'skyLight'
-  | 'raycastLight'
-  | 'dawn'
-  | 'mintLight'
-  | 'lavenderLight'
-  | 'claudeLight'
-  | 'chatgptLight'
-  | 'githubLight'
-  | 'notionLight'
-  | 'latteLight'
-  | 'appleLight'
-  | 'googleLight'
-  | 'fluentLight'
-  | 'stripeLight'
-  | 'vercelLight'
-
+export type ThemeMode = Appearance['mode']
+export type VisualStylePref = Appearance['visualStyle']
+export type DarkColorThemeId = Appearance['darkColorTheme']
+export type LightColorThemeId = Appearance['lightColorTheme']
 export type ColorThemePref = DarkColorThemeId | LightColorThemeId
-
-export type AccentColorPref =
-  | 'indigo'
-  | 'appleBlue'
-  | 'violet'
-  | 'emerald'
-  | 'cyan'
-  | 'amber'
-  | 'clay'
-  | 'rose'
-  | 'graphite'
-  /** 跟随当前主题的原生强调色 */
-  | 'theme'
+export type AccentColorPref = Appearance['accentColor']
 
 /** 只随品牌主题出现、不作为独立色板展示的强调色 */
 export type ThemeAccentId =
@@ -79,11 +29,11 @@ export type ThemeAccentId =
 /** 实际写入 data-accent 的强调色 */
 export type ResolvedAccent = Exclude<AccentColorPref, 'theme'> | ThemeAccentId
 
-export type GlassIntensityPref = 'airy' | 'balanced' | 'deep'
+export type GlassIntensityPref = Appearance['glassIntensity']
 export type MailboxLayoutPref = 'pinned' | 'domain'
-export type UiDensityPref = 'comfortable' | 'compact'
-export type FontScalePref = 'small' | 'default' | 'large'
-export type ReaderThemePref = 'auto' | 'lightPaper'
+export type UiDensityPref = Appearance['uiDensity']
+export type FontScalePref = Appearance['fontScale']
+export type ReaderThemePref = Appearance['readerTheme']
 
 /** 邮件翻译显示方式：只看译文 / 原文下方附译文 */
 export type TranslateModePref = 'replace' | 'bilingual'
@@ -686,20 +636,11 @@ export function getAccentPalette(accent: ResolvedAccent): AccentPalette {
   )
 }
 
-export interface UiPreferences {
-  visualStyle: VisualStylePref
-  darkColorTheme: DarkColorThemeId
-  lightColorTheme: LightColorThemeId
-  accentColor: AccentColorPref
-  glassIntensity: GlassIntensityPref
-  ambientGlow: boolean
+export interface UiPreferences extends Omit<Appearance, 'mode'> {
   mailSplitWidth: number
   mailboxRailOpen: boolean
   mailboxRailWidth: number
   mailboxLayout: MailboxLayoutPref
-  uiDensity: UiDensityPref
-  fontScale: FontScalePref
-  readerTheme: ReaderThemePref
   translateMode: TranslateModePref
 }
 
@@ -721,20 +662,18 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
 }
 
 const STORAGE_KEY = 'kmail_ui_prefs_v1'
+const MODE_KEY = 'kmail_theme'
+export const DEFAULT_THEME_MODE: ThemeMode = 'system'
 
-const VALID_VISUAL_STYLES = new Set<VisualStylePref>(['liquidGlass', 'frostedCrystal', 'crispStudio'])
-const VALID_DARK_THEMES = new Set(
-  GRADIENT_THEMES.filter((t) => t.mode === 'dark').map((t) => t.id as DarkColorThemeId)
-)
-const VALID_LIGHT_THEMES = new Set(
-  GRADIENT_THEMES.filter((t) => t.mode === 'light').map((t) => t.id as LightColorThemeId)
-)
-const VALID_ACCENTS = new Set<AccentColorPref>(ACCENT_SWATCHES.map((s) => s.id))
-const VALID_INTENSITIES = new Set<GlassIntensityPref>(['airy', 'balanced', 'deep'])
+const VALID_VISUAL_STYLES = new Set(APPEARANCE_OPTIONS.visualStyle)
+const VALID_DARK_THEMES = new Set(APPEARANCE_OPTIONS.darkColorTheme)
+const VALID_LIGHT_THEMES = new Set(APPEARANCE_OPTIONS.lightColorTheme)
+const VALID_ACCENTS = new Set(APPEARANCE_OPTIONS.accentColor)
+const VALID_INTENSITIES = new Set(APPEARANCE_OPTIONS.glassIntensity)
 const VALID_MAILBOX_LAYOUTS = new Set<MailboxLayoutPref>(['pinned', 'domain'])
-const VALID_DENSITIES = new Set<UiDensityPref>(['comfortable', 'compact'])
-const VALID_FONT_SCALES = new Set<FontScalePref>(['small', 'default', 'large'])
-const VALID_READER_THEMES = new Set<ReaderThemePref>(['auto', 'lightPaper'])
+const VALID_DENSITIES = new Set(APPEARANCE_OPTIONS.uiDensity)
+const VALID_FONT_SCALES = new Set(APPEARANCE_OPTIONS.fontScale)
+const VALID_READER_THEMES = new Set(APPEARANCE_OPTIONS.readerTheme)
 const VALID_TRANSLATE_MODES = new Set<TranslateModePref>(['replace', 'bilingual'])
 
 function normalizePreferences(raw: unknown): UiPreferences {
@@ -801,8 +740,53 @@ function readStoredPreferences(): UiPreferences {
   }
 }
 
+function readMode(): ThemeMode {
+  try {
+    const mode = localStorage.getItem(MODE_KEY)
+    if (mode === 'light' || mode === 'dark' || mode === 'system') return mode
+  } catch { /* 无本地存储时跟随系统 */ }
+  return DEFAULT_THEME_MODE
+}
+
+let currentMode = readMode()
 let currentPrefs: UiPreferences = readStoredPreferences()
 const listeners = new Set<() => void>()
+const edits = new Set<() => void>()
+
+// 只监听用户主动编辑。恢复账号偏好、跨标签页同步和系统明暗变化不触发保存。
+export function onAppearanceEdit(listener: () => void) {
+  edits.add(listener)
+  return () => { edits.delete(listener) }
+}
+
+export function getAppearance(mode = currentMode, prefs = currentPrefs): Appearance {
+  const { visualStyle, darkColorTheme, lightColorTheme, accentColor, glassIntensity,
+    ambientGlow, uiDensity, fontScale, readerTheme } = prefs
+  return { mode, visualStyle, darkColorTheme, lightColorTheme, accentColor, glassIntensity,
+    ambientGlow, uiDensity, fontScale, readerTheme }
+}
+
+export function readStoredAppearance(): Appearance {
+  return getAppearance(readMode(), readStoredPreferences())
+}
+
+export function restoreAppearance({ mode, ...appearance }: Appearance) {
+  currentMode = mode
+  currentPrefs = normalizePreferences({ ...currentPrefs, ...appearance })
+  try {
+    localStorage.setItem(MODE_KEY, mode)
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(currentPrefs))
+  } catch { /* 保留当前页中的偏好 */ }
+  notify()
+}
+
+export function setThemeMode(mode: ThemeMode) {
+  if (mode === currentMode) return
+  currentMode = mode
+  try { localStorage.setItem(MODE_KEY, mode) } catch { /* 保留当前页中的偏好 */ }
+  notify()
+  for (const edit of edits) edit()
+}
 
 export function resolveEffectiveColorTheme(
   prefs: UiPreferences,
@@ -852,6 +836,9 @@ export function updateUiPreferences(patch: Partial<UiPreferences>): void {
     /* private mode */
   }
   notify()
+  if (Object.keys(patch).some(key => Object.hasOwn(APPEARANCE_OPTIONS, key))) {
+    for (const edit of edits) edit()
+  }
 }
 
 export function selectColorTheme(themeId: ColorThemePref): 'dark' | 'light' {
@@ -874,11 +861,13 @@ export function resetUiPreferences(): void {
     /* private mode */
   }
   notify()
+  for (const edit of edits) edit()
 }
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
-    if (event.key !== STORAGE_KEY) return
+    if (event.key !== STORAGE_KEY && event.key !== MODE_KEY && event.key !== null) return
+    currentMode = readMode()
     currentPrefs = readStoredPreferences()
     notify()
   })
@@ -893,4 +882,8 @@ function subscribe(listener: () => void) {
 
 export function useUiPreferences(): UiPreferences {
   return useSyncExternalStore(subscribe, getUiPreferences, getUiPreferences)
+}
+
+export function useThemeMode(): ThemeMode {
+  return useSyncExternalStore(subscribe, () => currentMode)
 }

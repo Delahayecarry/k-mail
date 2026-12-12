@@ -205,6 +205,51 @@ it('只有站长登录会话可管理，完整授权也不能签发密钥、修�
 	expect((await call('', '/api-key/list')).code).toBe(401);
 });
 
+const appearance = {
+	mode: 'system', visualStyle: 'liquidGlass', darkColorTheme: 'midnight', lightColorTheme: 'raycastLight',
+	accentColor: 'theme', glassIntensity: 'balanced', ambientGlow: false,
+	uiDensity: 'comfortable', fontScale: 'default', readerTheme: 'auto',
+};
+
+it('个人外观跨会话恢复，首次导入不覆盖已保存的值，账号之间独立且随账号彻底删除', async () => {
+	const read = async auth => (await call(auth, '/my/loginUserInfo')).data.appearance;
+	const updated = { ...appearance, mode: 'dark', darkColorTheme: 'nordDark', ambientGlow: true };
+	const initial = '/my/appearance?initial=1';
+	expect(await read(member)).toBeNull();
+	expect((await call(member, initial, 'PUT', appearance)).data).toEqual(appearance);
+	const otherSession = await session(2, 'other@example.com');
+	expect(await read(otherSession)).toEqual(appearance);
+	expect((await call(otherSession, '/my/appearance', 'PUT', updated)).data).toEqual(updated);
+	expect((await call(member, initial, 'PUT', appearance)).data).toEqual(updated);
+	expect(await read(owner)).toBeNull();
+	expect((await call(owner, '/my/appearance', 'PUT', appearance)).data).toEqual(appearance);
+	expect(await read(member)).toEqual(updated);
+	db.exec('DELETE FROM user WHERE user_id = 2');
+	expect((await call(member, '/my/appearance', 'PUT', updated)).code).toBe(403);
+	expect(db.prepare('SELECT user_id FROM user_appearance').all()).toEqual([{ user_id: 1 }]);
+	expect(await read(owner)).toEqual(appearance);
+});
+
+it('个人外观拒绝未登录、API 密钥和非法字段，读取外观失败不阻断登录', async () => {
+	const save = (auth, body) => call(auth, '/my/appearance', 'PUT', body);
+	expect((await save('', appearance)).code).toBe(401);
+	expect((await save(owner, appearance)).code).toBe(200);
+	const { token } = await create(API_KEY_SCOPES);
+	expect((await save(token, appearance)).code).toBe(403);
+	const info = await call(token, '/my/loginUserInfo');
+	expect(info.code).toBe(200);
+	expect(info.data).not.toHaveProperty('appearance');
+	for (const patch of [
+		{ userId: 2 }, { mailSplitWidth: 300 }, { mode: 'invalid' }, { ambientGlow: 'true' },
+		{ darkColorTheme: 'raycastLight' }, { lightColorTheme: 'midnight' }, { fontScale: undefined },
+	]) expect((await save(owner, { ...appearance, ...patch })).code).toBe(400);
+	expect((await call(owner, '/my/loginUserInfo')).data.appearance).toEqual(appearance);
+	db.exec("UPDATE user_appearance SET appearance = 'invalid json'");
+	const fallback = await call(owner, '/my/loginUserInfo');
+	expect(fallback.code).toBe(200);
+	expect(fallback.data).not.toHaveProperty('appearance');
+});
+
 it('仅签发时返回明文，按站长身份精确授权，独立于登录会话和旧 public 密钥', async () => {
 	const { token, key } = await create();
 	const stored = db.prepare('SELECT * FROM api_key').get();
