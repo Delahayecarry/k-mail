@@ -102,6 +102,9 @@ const DICT = {
     rangeTo: '至',
     reset: '重置',
     count: '共 {n} 封',
+    selectAll: '全选',
+    selectLoaded: '全选已加载',
+    selectFirst: '选前 {n} 封',
     selected: '已选 {n} 封',
     maxSelect: '单次最多选择 95 封',
     deleteSelected: '删除',
@@ -224,6 +227,9 @@ const DICT = {
     rangeTo: 'to',
     reset: 'Reset',
     count: '{n} messages',
+    selectAll: 'Select all',
+    selectLoaded: 'Select loaded',
+    selectFirst: 'Select first {n}',
     selected: '{n} selected',
     maxSelect: 'You can select up to 95 at a time',
     deleteSelected: 'Delete',
@@ -606,6 +612,16 @@ export default function AllEmailPage({ lang, config, hasPerm, user }: AdminPageP
     setSelected(new Set(items.slice(0, MAX_SELECT).map((e) => e.emailId)))
   }
 
+  const selectAllLabel = items.length > MAX_SELECT
+    ? tt('selectFirst').replace('{n}', String(MAX_SELECT))
+    : tt(hasMore ? 'selectLoaded' : 'selectAll')
+  const selectAllProps = {
+    checked: allChecked,
+    indeterminate: someChecked,
+    disabled: !items.length || loading,
+    onChange: toggleAll,
+  }
+
   /* ---------------------------- 删除 ---------------------------- */
 
   const removeLocal = (ids: number[]) => {
@@ -823,22 +839,24 @@ export default function AllEmailPage({ lang, config, hasPerm, user }: AdminPageP
       toolbar={<MailFilterBar controls={controls} tt={tt} lang={lang} />}
     >
       <div className="@container mb-3 flex min-h-8 flex-wrap items-center gap-2">
+        <Checkbox {...selectAllProps} label={selectAllLabel} className="min-h-11 shrink-0 font-medium md:hidden" />
         {visibleSelectedCount > 0 ? (
-          <div className="flex flex-wrap items-center gap-2 rounded-full bg-accent-soft py-1 pl-3.5 pr-1 text-[13px] text-accent-ink">
-            <span className="font-medium">{tt('selected').replace('{n}', String(visibleSelectedCount))}</span>
+          <div className="flex flex-wrap items-center gap-1 rounded-full bg-accent-soft py-1 pl-2.5 pr-1 text-[13px] text-accent-ink max-md:ml-auto md:gap-2 md:pl-3.5">
+            <span role="status" className="font-medium">{tt('selected').replace('{n}', String(visibleSelectedCount))}</span>
             {canDelete && (
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-7 text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
+                className="text-red-600 hover:bg-red-50 max-md:px-2 md:h-7 dark:text-red-400 dark:hover:bg-red-500/10"
                 onClick={() => void deleteEmails(items.filter((e) => selected.has(e.emailId)).map((e) => e.emailId))}
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 {tt('deleteSelected')}
               </Button>
             )}
-            <Button variant="ghost" size="sm" className="h-7" onClick={() => setSelected(new Set())}>
-              {tt('clearSelection')}
+            <Button variant="ghost" size="sm" className="max-md:px-2 md:h-7" onClick={() => toggleAll(false)}>
+              <span className="@max-[380px]:sr-only">{tt('clearSelection')}</span>
+              <span aria-hidden className="hidden @max-[380px]:inline">{tt('cancel')}</span>
             </Button>
           </div>
         ) : (
@@ -846,7 +864,7 @@ export default function AllEmailPage({ lang, config, hasPerm, user }: AdminPageP
             {!loading && !loadError ? tt('count').replace('{n}', total.toLocaleString()) : ''}
           </span>
         )}
-        <ActiveFilters controls={controls} tt={tt} lang={lang} />
+        <ActiveFilters controls={controls} tt={tt} lang={lang} selecting={visibleSelectedCount > 0} />
       </div>
 
       <Table className="hidden md:block" tableClassName="table-fixed min-w-[960px]">
@@ -861,7 +879,7 @@ export default function AllEmailPage({ lang, config, hasPerm, user }: AdminPageP
         </colgroup>
         <THead>
           <TH>
-            <Checkbox checked={allChecked} indeterminate={someChecked} disabled={!items.length || loading} onChange={toggleAll} />
+            <Checkbox {...selectAllProps} label={<span className="sr-only">{selectAllLabel}</span>} />
           </TH>
           <TH>{tt('colStatus')}</TH>
           <TH>{tt('colFrom')}</TH>

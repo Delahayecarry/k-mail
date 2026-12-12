@@ -258,7 +258,7 @@ export function MailFilterBar({ controls, tt, lang }: Props) {
   )
 }
 
-export function ActiveFilters({ controls, tt, lang }: Props) {
+export function ActiveFilters({ controls, tt, lang, selecting }: Props & { selecting: boolean }) {
   const { filters: f, field, getDraft, inputRef, apply, toggleSort } = controls
   const delivery = deliveryOf(f)
   const chips: { key: string; label: string; remove: () => void; edit?: () => void }[] = []
@@ -294,8 +294,9 @@ export function ActiveFilters({ controls, tt, lang }: Props) {
   }
   const canReset = chips.length > 0 || f.timeSort === 1 || field !== 'any'
   return (
-    <>
-      {chips.length > 0 && <div className="order-last flex min-w-0 basis-full flex-wrap items-center gap-1.5 @min-[620px]:order-none @min-[620px]:flex-1">
+    <div className={selecting ? 'flex w-full flex-wrap items-center gap-2 md:contents' : 'contents'}>
+      {chips.length > 0 && <div className={cn('order-last flex min-w-0 basis-full flex-wrap items-center gap-1.5 @min-[620px]:order-none @min-[620px]:flex-1',
+        selecting && 'max-md:order-none max-md:basis-auto')}>
         {chips.map(({ key, label, remove, edit }) => (
           <span key={key} className="inline-flex min-w-0 max-w-full items-center rounded-full bg-accent-soft pl-2.5 pr-1 text-xs text-accent-ink">
             {edit ? <button type="button" title={label} className="max-w-72 cursor-pointer truncate py-1 hover:underline" onClick={edit}>{label}</button>
@@ -314,6 +315,6 @@ export function ActiveFilters({ controls, tt, lang }: Props) {
           {tt(f.timeSort ? 'sortAsc' : 'sortDesc')}
         </Button>
       </div>
-    </>
+    </div>
   )
 }
