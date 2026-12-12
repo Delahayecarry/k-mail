@@ -6,6 +6,7 @@ import { recoverReceived, saveReceived } from '../src/service/receive-service';
 import accountService from '../src/service/account-service';
 import starService from '../src/service/star-service';
 import attService from '../src/service/att-service';
+import settingService from '../src/service/setting-service';
 import subWorkerStore from '../src/utils/sub-worker-store';
 import subWorkerService from '../src/service/sub-worker-service';
 import subWorker from '../../mail-sub-worker/src/index';
@@ -299,7 +300,7 @@ describe('mailbox paging, summary and delivery', () => {
 		expect(page.list.every(row => row.actionLink === null)).toBe(true);
 	});
 
-	it('pulls 20 messages with three reads; isolates a failure before ACK, retains its parts and requeues exactly once', async () => {
+	it('pulls 20 messages in one page; isolates a failure before ACK, retains its parts and requeues exactly once', async () => {
 		const child = new DatabaseSync(':memory:');
 		try {
 			const env = { db: createFakeD1(child), domain: 'example.test', api_token: 'k'.repeat(32) };
@@ -310,10 +311,11 @@ describe('mailbox paging, summary and delivery', () => {
 			for (let i = 1; i <= 20; i++) {
 				await subWorker.email({ raw: `Subject: #${i}\r\n\r\nMail ${i}`, to: 'box@example.test' }, env, {});
 			}
-			const prepare = vi.spyOn(env.db, 'prepare');
-			const page = await (await request('pull')).json();
+			const { instanceId } = await (await request('info')).json();
+			const pull = (after = 0) => request(`pull?after=${after}&instanceId=${instanceId}`).then(res => res.json());
+			const page = await pull();
 			expect(page.items).toHaveLength(20);
-			expect(prepare).toHaveBeenCalledTimes(3);
+			expect(page.servedThrough).toBe(20);
 			const original = page.items[0].raw;
 			await subWorkerStore.ensure(c);
 			db.prepare(`INSERT INTO sub_worker(id,url,domains,api_token,created_at) VALUES(1,'https://child.test','["example.test"]',?,1)`).run(env.api_token);
@@ -328,10 +330,10 @@ describe('mailbox paging, summary and delivery', () => {
 			expect((await subWorkerStore.get(c, 1)).cursor).toBe(20);
 			child.exec('UPDATE sub_mail SET created_at=0');
 			await subWorker.scheduled({}, env);
-			expect((await (await request('pull')).json()).isolated).toBe(1);
-			await request('retry', {});
-			await request('retry', {});
-			const recovered = await (await request('pull?after=20')).json();
+			expect((await pull()).isolated).toBe(1);
+			await request('v2/retry', { instanceId, cursor: 20 });
+			await request('v2/retry', { instanceId, cursor: 20 });
+			const recovered = await pull(20);
 			expect(recovered).toMatchObject({ isolated: 0, items: [{ id: 21, raw: original }] });
 			expect(recovered.items).toHaveLength(1);
 		} finally {
@@ -387,9 +389,9 @@ describe('mailbox paging, summary and delivery', () => {
 
 	it('commits attachments, message and sub-worker progress once and rolls back a bad batch', async () => {
 		await subWorkerStore.ensure(c);
-		db.exec("INSERT INTO sub_worker (id, url, api_token, last_sync_at, created_at) VALUES (1, 'example', 'test', 10, 1)");
+		db.prepare("INSERT INTO sub_worker (id, url, api_token, instance_id, last_sync_at, lock_until, created_at) VALUES (1, 'example', 'test', 'queue', 10, ?, 1)").run(Date.now() + 60000);
 		const params = { accountId: 1, userId: 1, content: 'body' };
-		const source = { id: 1, cursor: 7, owner: 10 };
+		const source = { id: 1, cursor: 7, owner: 10, instanceId: 'queue' };
 		vi.spyOn(attService, 'uploadReceived').mockResolvedValue(new Set());
 		await expect(saveReceived(c.env, params, [{ key: null }], source)).rejects.toThrow();
 		expect((await subWorkerStore.get(c, 1)).cursor).toBe(0);
@@ -397,6 +399,7 @@ describe('mailbox paging, summary and delivery', () => {
 		expect((await emailService.detail(c, saved.emailId, 1)).attList).toHaveLength(7);
 		await expect(saveReceived(c.env, params, [], source)).rejects.toThrow();
 		await expect(saveReceived(c.env, params, [], { ...source, owner: 9, cursor: 8 })).rejects.toThrow();
+		await expect(saveReceived(c.env, params, [], { ...source, instanceId: 'old', cursor: 8 })).rejects.toThrow();
 		expect(await subWorkerStore.get(c, 1)).toMatchObject({ cursor: 7, syncedTotal: 1 });
 		expect(db.prepare("SELECT COUNT(*) AS n FROM email WHERE content = 'body'").get().n).toBe(1);
 	});
@@ -503,5 +506,282 @@ describe('emailService.list unread total & unread filter', () => {
 			.map((r) => r.detail)
 			.join('\n');
 		expect(accountPlan).toContain('idx_email_unread_account');
+	});
+});
+
+describe('admin bulk cleanup', () => {
+	beforeEach(() => {
+		c.env.jwt_secret = crypto.randomUUID();
+		c.get = () => ({ userId: 1 });
+	});
+
+	it.each([
+		['eq', 1], ['left', 2], ['include', 3]
+	])('matches literal wildcards in %s mode, with AND filters and exclusive end time', async (type, count) => {
+		db.exec(`UPDATE email SET subject='Match_50%!', create_time='2026-12-12 00:00:00';
+			UPDATE email SET subject='MatchX50%! ' WHERE email_id=2;
+			UPDATE email SET subject='Match_500!' WHERE email_id=3;
+			UPDATE email SET subject='Match_50%! suffix' WHERE email_id=4;
+			UPDATE email SET subject='Pre Match_50%!' WHERE email_id=5;
+			UPDATE email SET create_time='2026-12-13 00:00:00' WHERE email_id=6;
+			UPDATE email SET create_time='2026-12-11 23:59:59' WHERE email_id=7;
+			UPDATE email SET send_email='different@test.com' WHERE email_id=8;
+			UPDATE email SET name='different' WHERE email_id=9;
+			UPDATE email SET to_email='different@test.com' WHERE email_id=10;
+			UPDATE email SET status=6 WHERE email_id=11;
+			UPDATE email SET subject='Other' WHERE email_id>11;`);
+		const filters = { type, sendName: 'Sender', subject: 'Match_50%!', sendEmail: 'sender@ext.com', toEmail: 'a@test.com',
+			startTime: '2026-12-12 00:00:00', endTime: '2026-12-13 00:00:00' };
+		const page = await emailService.previewBatchDelete(c, filters);
+		expect(page.count).toBe(count);
+		expect(await emailService.batchDelete(c, { ...filters, ...page })).toEqual({ deleted: count, next: null });
+		const removed = db.prepare('SELECT email_id FROM email ORDER BY email_id').all().map(row => row.email_id);
+		expect(removed).toEqual(Array.from({ length: 17 }, (_, i) => i + 1).filter(id => ![1, 4, 5].slice(0, count).includes(id)));
+	});
+
+	it('rejects invalid or one-sided dates, unknown filters, missing modes and empty criteria', async () => {
+		const startTime = '2026-01-01 00:00:00';
+		const endTime = '2026-01-02 00:00:00';
+		for (const invalid of [
+			{ startTime }, { endTime }, { startTime, endTime: startTime }, { startTime: endTime, endTime: startTime },
+			{ startTime, endTime: '2026-02-30 00:00:00' }, { startTime, endTime: '2026-01-02' },
+			{ startTime, endTime: '2026-01-01 24:00:00' }, { type: 'all' }, { type: undefined },
+			{ typo: 'unexpected' }, { subject: '  ' }, { subject: 'x\0y' }, { sendName: 7 }
+		]) {
+			const params = { type: 'eq', subject: 'acc1-1', ...invalid };
+			await expect(emailService.previewBatchDelete(c, params)).rejects.toMatchObject({ code: 400 });
+			await expect(emailService.batchDelete(c, params)).rejects.toMatchObject({ code: 400 });
+		}
+		expect(await emailService.previewBatchDelete(c, { type: 'eq', subject: 'none' })).toMatchObject({ count: 0 });
+		expect(db.prepare('SELECT COUNT(*) AS n FROM email').get().n).toBe(17);
+	});
+
+	it('binds cleanup to the operator, filters, upper ID, count and preview lifetime', async () => {
+		const filters = { type: 'left', subject: 'acc1-', toEmail: 'a@test.com' };
+		const page = await emailService.previewBatchDelete(c, filters);
+		const params = { ...filters, ...page };
+		for (const invalid of [filters, { ...params, toEmail: '' }, { ...params, type: 'include' },
+			{ ...params, maxEmailId: 9999 }, { ...params, count: 1000 }, { ...params, preview: '' }]) {
+			await expect(emailService.batchDelete(c, invalid)).rejects.toMatchObject({ code: 409 });
+		}
+		await expect(emailService.batchDelete({ ...c, get: () => ({ userId: 2 }) }, params)).rejects.toMatchObject({ code: 409 });
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 601000);
+		await expect(emailService.batchDelete(c, params)).rejects.toMatchObject({ code: 409 });
+		expect(db.prepare('SELECT COUNT(*) AS n FROM email').get().n).toBe(17);
+	});
+
+	it('keeps messages received after preview or between batches, preserving shared attachments and unrelated stars', async () => {
+		const insert = db.prepare("INSERT INTO email(user_id,account_id,subject) VALUES (1,1,'Match_A')");
+		for (let i = 0; i < 205; i++) insert.run();
+		db.exec(`UPDATE email SET subject='MatchXA' WHERE email_id=1;
+			INSERT INTO attachments(user_id,email_id,account_id,key) VALUES
+				(1,1,1,'shared'), (1,18,1,'shared'), (1,19,1,'unique'), (1,19,1,'unique');
+			INSERT INTO star(user_id,email_id) VALUES (1,1),(1,18)`);
+		const drop = vi.spyOn(attService, 'batchDelete').mockResolvedValue();
+		const filters = { type: 'eq', subject: 'Match_A' };
+		let page = await emailService.previewBatchDelete(c, filters);
+		expect(page).toMatchObject({ count: 205, maxEmailId: 222 });
+		const batches = [];
+		while (page) {
+			insert.run();
+			const result = await emailService.batchDelete(c, { ...filters, ...page });
+			batches.push(result.deleted);
+			page = result.next;
+		}
+		expect(batches).toEqual([95, 95, 15]);
+		expect(db.prepare('SELECT COUNT(*) AS n FROM email').get().n).toBe(20);
+		expect(db.prepare("SELECT MIN(email_id) AS id FROM email WHERE subject='Match_A'").get().id).toBe(223);
+		expect(db.prepare('SELECT email_id FROM star').all()).toEqual([{ email_id: 1 }]);
+		expect(db.prepare('SELECT email_id FROM attachments').all()).toEqual([{ email_id: 1 }]);
+		expect(drop).toHaveBeenCalledTimes(1);
+		expect(drop).toHaveBeenCalledWith(c, ['unique']);
+	});
+
+	it('rolls back stars and attachment references if a batch cannot delete the email', async () => {
+		db.exec(`INSERT INTO star(user_id,email_id) VALUES(1,1);
+			INSERT INTO attachments(user_id,email_id,account_id,key) VALUES(1,1,1,'retained');
+			CREATE TRIGGER fail_cleanup BEFORE DELETE ON email BEGIN SELECT RAISE(ABORT, 'blocked'); END;`);
+		const filters = { type: 'eq', subject: 'acc1-1' };
+		const page = await emailService.previewBatchDelete(c, filters);
+		await expect(emailService.batchDelete(c, { ...filters, ...page })).rejects.toThrow('blocked');
+		expect(db.prepare('SELECT email_id FROM star').get().email_id).toBe(1);
+		expect(db.prepare('SELECT key FROM attachments').get().key).toBe('retained');
+	});
+
+	it('requires all-email:delete for both API calls and rejects duplicate query fields', async () => {
+		await import('../src/security/security');
+		await import('../src/api/all-email-api');
+		const { default: app } = await import('../src/hono/hono');
+		const { default: permService } = await import('../src/service/perm-service');
+		const { default: jwtUtils } = await import('../src/utils/jwt-utils');
+		const { default: constant } = await import('../src/const/constant');
+		const token = crypto.randomUUID();
+		const auth = await jwtUtils.generateToken(c, { token, userId: 1, gen: constant.AUTH_GEN });
+		c.env.kv = { get: async () => ({ user: { userId: 1, email: 'operator@test.com' }, tokens: [token], refreshTime: new Date().toISOString() }) };
+		const perm = vi.spyOn(permService, 'userPermKeys').mockResolvedValue(['all-email:query']);
+		const req = async (method, query = '') => (await app.request(
+			'/allEmail/batchDelete' + (method === 'GET' ? '/preview' : '') + '?type=eq&subject=acc1-1' + query,
+			{ method, headers: { Authorization: auth } }, c.env)).json();
+		expect((await req('GET')).code).toBe(403);
+		expect((await req('DELETE')).code).toBe(403);
+		perm.mockResolvedValue(['all-email:delete']);
+		expect((await req('GET', '&subject=ignored')).code).toBe(400);
+		expect((await req('DELETE')).code).toBe(409);
+		const { data } = await req('GET');
+		expect(data.count).toBe(1);
+		expect(await req('DELETE', '&' + new URLSearchParams(data))).toMatchObject({ code: 200, data: { deleted: 1 } });
+	});
+});
+
+describe('主站换库与同步进度保护', () => {
+	const token = 'q'.repeat(32);
+	const url = 'https://node.test';
+	const children = [];
+	let active, calls;
+
+	async function queue() {
+		const sql = new DatabaseSync(':memory:');
+		children.push(sql);
+		const env = { db: createFakeD1(sql), domain: 'example.test', api_token: token };
+		const request = (path, init) => subWorker.fetch(new Request(path, init), env);
+		const { instanceId } = await (await request(url + '/api/info', {
+			headers: { authorization: 'Bearer ' + token }
+		})).json();
+		return {
+			sql, request, instanceId, env,
+			count: () => sql.prepare('SELECT count(*) AS n FROM sub_mail').get().n,
+			fill(n) {
+				const insert = sql.prepare("INSERT INTO sub_mail(recipient, sender, created_at) VALUES ('box@example.test','',1)");
+				for (let i = 0; i < n; i++) insert.run();
+			}
+		};
+	}
+
+	async function register(cursor = 0, instanceId = active.instanceId) {
+		await subWorkerStore.add(c, { name: 'child', url, apiToken: token, domains: ['example.test'], instanceId });
+		await subWorkerStore.update(c, 1, { cursor });
+	}
+
+	beforeEach(async () => {
+		active = await queue();
+		c.get = () => ({ receive: 0 });
+		vi.spyOn(settingService, 'refresh').mockResolvedValue();
+		// 只替换 MIME 解析和投递规则，实际执行两端 SQL、拉取、游标写入和确认。
+		vi.spyOn(subWorkerService, 'importItem').mockImplementation(async (ctx, row, domains, item, setting, execution, owner) => {
+			await saveReceived(ctx.env, { userId: 1, accountId: 1, subject: 'remote-' + item.id }, [],
+				{ id: row.id, instanceId: row.instanceId, cursor: item.id, owner });
+			return 'imported';
+		});
+		calls = vi.fn((path, init) => active.request(path, init));
+		vi.stubGlobal('fetch', calls);
+	});
+	afterEach(() => { while (children.length) children.pop().close(); });
+
+	it('原进度 100，换到有 101 封邮件的新库时暂停，确认后从第一封开始，完整入库再确认', async () => {
+		await register(100);
+		const oldId = active.instanceId;
+		active = await queue();
+		active.fill(101);
+		await expect(subWorkerService.syncNow(c, 1)).rejects.toMatchObject({ syncIssue: 'instance_changed' });
+		expect(active.count()).toBe(101);
+		expect(subWorkerService.importItem).not.toHaveBeenCalled();
+		expect((await subWorkerService.list(c))[0]).toMatchObject({ syncIssue: 'instance_changed', cursor: 100, instanceId: oldId });
+		const preview = await subWorkerService.previewRebind(c, 1);
+		expect(preview).toMatchObject({ instanceId: active.instanceId, previousInstanceId: oldId, pending: 101 });
+		await subWorkerService.rebind(c, { ...preview, id: 1 });
+		expect(active.count()).toBe(101);
+		expect(await subWorkerService.syncNow(c, 1)).toMatchObject({ imported: 101, pending: 0 });
+		expect(active.count()).toBe(0);
+		expect(db.prepare("SELECT count(DISTINCT subject) AS n FROM email WHERE subject LIKE 'remote-%'").get().n).toBe(101);
+		expect(await subWorkerStore.get(c, 1)).toMatchObject({ cursor: 101, syncedTotal: 101, lastError: '' });
+		expect(await subWorkerService.syncNow(c, 1)).toMatchObject({ imported: 0 });
+	});
+
+	it('旧库自动补列。已确认清空的队列沿用进度，旧进度覆盖待拉取邮件时必须核对', async () => {
+		await register(2, '');
+		db.exec('ALTER TABLE sub_worker DROP COLUMN instance_id');
+		c.env.db = createFakeD1(db);
+		active.fill(3);
+		await expect(subWorkerService.syncNow(c, 1)).rejects.toMatchObject({ syncIssue: 'cursor_rollback' });
+		expect(active.count()).toBe(3);
+		expect(await subWorkerStore.get(c, 1)).toMatchObject({ instanceId: '', cursor: 2 });
+		// 模拟正常升级时旧库的前两封已经确认删除。
+		active.sql.exec('DELETE FROM sub_mail WHERE id <= 2');
+		await subWorkerStore.update(c, 1, { lastError: '' });
+		expect(await subWorkerService.syncNow(c, 1)).toMatchObject({ imported: 1 });
+		expect(await subWorkerStore.get(c, 1)).toMatchObject({ instanceId: active.instanceId, cursor: 3 });
+	});
+
+	it('同一实例的备份恢复后，即使 ID 重新追平也不能跳过低序号新信', async () => {
+		await register(8);
+		active.fill(2);
+		await expect(subWorkerService.syncNow(c, 1)).rejects.toMatchObject({ syncIssue: 'cursor_rollback' });
+		calls.mockRejectedValueOnce(new Error('disconnected'));
+		await expect(subWorkerService.syncNow(c, 1)).rejects.toThrow();
+		expect((await subWorkerService.list(c))[0].syncIssue).toBe('cursor_rollback');
+		active.fill(7);
+		await expect(subWorkerService.syncNow(c, 1, true)).rejects.toMatchObject({ syncIssue: 'cursor_rollback' });
+		expect(active.count()).toBe(9);
+		const preview = await subWorkerService.previewRebind(c, 1);
+		await subWorkerService.rebind(c, { ...preview, id: 1 });
+		expect(await subWorkerService.syncNow(c, 1)).toMatchObject({ imported: 9 });
+	});
+
+	it('编辑地址不能清空进度或自动接受新库，过期预览和锁内确认均失败', async () => {
+		await register(7);
+		const original = active.instanceId;
+		active = await queue();
+		const row = await subWorkerService.update(c, { id: 1, url: 'https://other.test' });
+		expect(row).toMatchObject({ instanceId: original, cursor: 7, syncIssue: 'instance_changed' });
+		const preview = { ...await subWorkerService.previewRebind(c, 1), id: 1 };
+		active.env.domain = 'changed.example';
+		await expect(subWorkerService.rebind(c, preview)).rejects.toMatchObject({ code: 409 });
+		active.env.domain = 'example.test';
+		const owner = await subWorkerStore.tryLock(c, 1, 60000);
+		await expect(subWorkerService.rebind(c, preview)).rejects.toMatchObject({ code: 409 });
+		await subWorkerStore.unlock(c, 1, owner);
+		active = await queue();
+		await expect(subWorkerService.rebind(c, preview)).rejects.toMatchObject({ code: 409 });
+		expect(await subWorkerStore.get(c, 1)).toMatchObject({ instanceId: original, cursor: 7 });
+	});
+
+	it('换库后队列中其他域名的历史邮件保留在隔离区，不会被确认为已投递', async () => {
+		await register();
+		subWorkerService.importItem.mockRestore();
+		await subWorker.email({ to: 'box@previous.test', raw: 'Subject: old\r\n\r\nMail' }, active.env, {});
+		const result = await subWorkerService.syncNow(c, 1);
+		expect(result).toMatchObject({ isolated: 1, skipped: 1, imported: 0 });
+		expect(active.sql.prepare('SELECT id FROM sub_mail').get().id).toBe(-1);
+		expect(active.sql.prepare('SELECT mail_id FROM sub_mail_part').get().mail_id).toBe(-1);
+	});
+
+	it('拉取后确认前发生换库，清理请求不会误删同号邮件', async () => {
+		await register();
+		const old = active;
+		old.fill(1);
+		const replacement = await queue();
+		replacement.fill(1);
+		calls.mockImplementation((path, init) => {
+			if (path.endsWith('/api/v2/ack')) active = replacement;
+			return active.request(path, init);
+		});
+		await expect(subWorkerService.syncNow(c, 1)).rejects.toMatchObject({ syncIssue: 'instance_changed' });
+		expect(replacement.count()).toBe(1);
+		expect(old.count()).toBe(1);
+		active = old;
+		calls.mockImplementation((path, init) => active.request(path, init));
+		expect(await subWorkerService.syncNow(c, 1)).toMatchObject({ imported: 0 });
+		expect(old.count()).toBe(0);
+		expect(subWorkerService.importItem).toHaveBeenCalledOnce();
+	});
+
+	it('旧版本不返回身份时主站不拉取、不重试、不确认，升级后自动恢复', async () => {
+		await register(0, '');
+		calls.mockResolvedValueOnce(Response.json({ service: 'k-mail-sub', ok: true, version: '1.1.0' }));
+		await expect(subWorkerService.syncNow(c, 1, true)).rejects.toMatchObject({ syncIssue: 'upgrade_required' });
+		expect(calls).toHaveBeenCalledOnce();
+		expect(calls.mock.calls[0][0]).toBe(url + '/api/info');
+		active.fill(1);
+		expect(await subWorkerService.syncNow(c, 1)).toMatchObject({ imported: 1 });
 	});
 });

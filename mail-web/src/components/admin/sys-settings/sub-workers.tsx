@@ -21,6 +21,12 @@ import { Button, Input } from '@/components/ui'
 import { Field, Switch, useConfirm } from '../kit'
 import { fmt, type Tt } from './dict'
 
+const ISSUE_MESSAGE = {
+  instance_changed: 'subInstanceChanged',
+  cursor_rollback: 'subCursorRollback',
+  upgrade_required: 'subUpgradeRequired',
+} as const
+
 interface SubWorkerRow {
   id: number
   name: string
@@ -33,6 +39,19 @@ interface SubWorkerRow {
   lastSyncAt: number
   lastOkAt: number
   lastError: string
+  instanceId: string
+  cursor: number
+  syncIssue: keyof typeof ISSUE_MESSAGE | null
+}
+
+interface RebindPreview {
+  instanceId: string
+  previousInstanceId: string
+  cursor: number
+  highWater: number
+  pending: number
+  domains: string[]
+  url: string
 }
 
 interface TestResult {
@@ -87,7 +106,9 @@ export function SubWorkersPanel({
 
   const load = useCallback(async () => {
     try {
-      setRows(await http.get<SubWorkerRow[]>('/setting/subWorkerList'))
+      const list = await http.get<SubWorkerRow[]>('/setting/subWorkerList')
+      setRows(list)
+      return list
     } catch (err) {
       toast.error((err as Error).message)
       setRows([])
@@ -147,13 +168,14 @@ export function SubWorkersPanel({
     setSaving(true)
     try {
       if (draft.id) {
-        await http.put('/setting/subWorkerUpdate', {
+        const row = await http.put<SubWorkerRow>('/setting/subWorkerUpdate', {
           id: draft.id,
           name: draft.name,
           url: draft.url,
           apiToken: draft.apiToken || undefined,
         })
-        toast.success(tt('subSaved'))
+        if (row?.syncIssue) toast.warning(tt('subSaved'), { description: tt(ISSUE_MESSAGE[row.syncIssue]) })
+        else toast.success(tt('subSaved'))
       } else {
         const row = await http.post<SubWorkerRow>('/setting/subWorkerAdd', {
           name: draft.name,
@@ -190,12 +212,59 @@ export function SubWorkersPanel({
       }
     })
 
+  const rebindLabel = (row: SubWorkerRow) => tt(row.syncIssue === 'cursor_rollback' ? 'subResetProgress' : 'subRebind')
+
+  const rebind = (row: SubWorkerRow) =>
+    runRowAction(row, 'rebind', async () => {
+      const { id } = row
+      const preview = await http.post<RebindPreview>('/setting/subWorkerRebindPreview', { id })
+      const { instanceId, previousInstanceId, cursor, url } = preview
+      const ok = await confirm({
+        title: fmt(tt('subRebindTitle'), { name: row.name }),
+        description: tt('subRebindDesc'),
+        details: (
+          <dl className="mb-4 space-y-2 rounded-xl bg-surface-2 p-3 text-xs">
+            {[
+              [tt('subUrl'), url],
+              [tt('domain'), preview.domains.join(', ')],
+              [tt('subOldQueue'), previousInstanceId || tt('unknown')],
+              [tt('subNewQueue'), instanceId],
+              [tt('subSequence'), fmt(tt('subCompare'), { cursor, highWater: preview.highWater })],
+            ].map(([label, value]) => (
+              <div key={label} className="flex justify-between gap-3">
+                <dt className="shrink-0 text-fg-3">{label}</dt>
+                <dd className="min-w-0 break-all text-right tabular-nums">{value}</dd>
+              </div>
+            ))}
+            <div className="border-t border-line pt-2 text-right font-medium">{fmt(tt('subPending'), { n: preview.pending })}</div>
+          </dl>
+        ),
+        confirmText: rebindLabel(row),
+        danger: true,
+      })
+      if (!ok) return
+      // 回传管理员刚确认的实例、地址和进度，由主站检查预览是否仍有效。
+      try {
+        await http.post('/setting/subWorkerRebind', { id, ...preview })
+      } catch (err) {
+        await load()
+        throw err
+      }
+      toast.success(tt('subRebound'))
+      const updated = (await load())?.find(item => item.id === id)
+      onChanged()
+      if (updated?.status === 1 && !updated.syncIssue) await sync(updated)
+    })
+
   const refreshDomains = (row: SubWorkerRow) =>
     runRowAction(row, 'domains', async () => {
-      await http.post('/setting/subWorkerRefresh', { id: row.id })
-      toast.success(tt('subDomainsRefreshed'))
-      await load()
-      onChanged()
+      try {
+        await http.post('/setting/subWorkerRefresh', { id: row.id })
+        toast.success(tt('subDomainsRefreshed'))
+        onChanged()
+      } finally {
+        await load()
+      }
     })
 
   const remove = async (row: SubWorkerRow) => {
@@ -225,6 +294,7 @@ export function SubWorkersPanel({
   }
 
   const since = (ts: number) => dayjs(ts).locale(lang === 'zh' ? 'zh-cn' : 'en').fromNow()
+  const rebinding = Object.values(busy).includes('rebind')
 
   const form = draft && (
     <form
@@ -411,7 +481,25 @@ export function SubWorkersPanel({
                   )}
                 </div>
 
-                {on && row.lastError && (
+                {row.syncIssue && (
+                  <div role="alert" className="mt-2 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-800 sm:ml-11 dark:text-amber-300">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="min-w-0 space-y-1.5">
+                      <p className="font-medium">{tt(ISSUE_MESSAGE[row.syncIssue])}</p>
+                      {canSet && row.syncIssue !== 'upgrade_required' && (
+                        <>
+                          {on && row.syncIssue === 'instance_changed' && <p>{tt('subRecheck')}</p>}
+                          <Button variant="secondary" size="sm" className="h-7" disabled={Boolean(action) || rebinding} onClick={() => void rebind(row)}>
+                            {action === 'rebind' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                            {rebindLabel(row)}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {on && !row.syncIssue && row.lastError && (
                   <div className="mt-2 ml-11 flex items-start gap-1.5 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-[12px] text-red-600 dark:text-red-400">
                     <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" />
                     <span className="min-w-0 break-words">
@@ -426,7 +514,7 @@ export function SubWorkersPanel({
                       <RefreshCw className={cn('h-3.5 w-3.5', action === 'sync' && 'animate-spin')} />
                       {tt('subSync')}
                     </Button>
-                    {row.lastError?.startsWith('Isolated:') && (
+                    {!row.syncIssue && row.lastError?.startsWith('Isolated:') && (
                       <Button variant="soft" size="sm" className="h-7" disabled={!on || Boolean(action)} onClick={() => void sync(row, true)}>
                         {lang === 'zh' ? '重试隔离邮件（最多 10 封）' : 'Retry quarantined (up to 10)'}
                       </Button>
@@ -449,7 +537,7 @@ export function SubWorkersPanel({
                       variant="ghost"
                       size="sm"
                       className="ml-auto h-7 text-red-500 hover:bg-red-500/10 hover:text-red-500"
-                      disabled={Boolean(action)}
+                      disabled={Boolean(action) || rebinding}
                       onClick={() => void remove(row)}
                     >
                       {action === 'delete' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}

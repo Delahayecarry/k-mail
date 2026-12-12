@@ -5,26 +5,41 @@
 
 const ready = new WeakMap();
 
+async function initSchema(db) {
+	await db.prepare(`CREATE TABLE IF NOT EXISTS sub_worker (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL DEFAULT '',
+		url TEXT NOT NULL,
+		api_token TEXT NOT NULL,
+		domains TEXT NOT NULL DEFAULT '[]',
+		status INTEGER NOT NULL DEFAULT 1,
+		instance_id TEXT NOT NULL DEFAULT '',
+		cursor INTEGER NOT NULL DEFAULT 0,
+		pending INTEGER NOT NULL DEFAULT 0,
+		synced_total INTEGER NOT NULL DEFAULT 0,
+		last_sync_at INTEGER NOT NULL DEFAULT 0,
+		last_ok_at INTEGER NOT NULL DEFAULT 0,
+		last_error TEXT NOT NULL DEFAULT '',
+		lock_until INTEGER NOT NULL DEFAULT 0,
+		dirty INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL
+	)`).run();
+	const hasInstance = async () => (await db.prepare('PRAGMA table_info(sub_worker)').all())
+		.results.some(col => col.name === 'instance_id');
+	if (!await hasInstance()) {
+		try {
+			await db.prepare("ALTER TABLE sub_worker ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''").run();
+		} catch (error) {
+			// 另一个 Worker 可能刚完成同一迁移，其他错误必须上报。
+			if (!await hasInstance()) throw error;
+		}
+	}
+}
+
 async function ensure(c) {
 	const db = c.env.db;
 	if (!ready.has(db)) {
-		const pending = db.prepare(`CREATE TABLE IF NOT EXISTS sub_worker (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			name TEXT NOT NULL DEFAULT '',
-			url TEXT NOT NULL,
-			api_token TEXT NOT NULL,
-			domains TEXT NOT NULL DEFAULT '[]',
-			status INTEGER NOT NULL DEFAULT 1,
-			cursor INTEGER NOT NULL DEFAULT 0,
-			pending INTEGER NOT NULL DEFAULT 0,
-			synced_total INTEGER NOT NULL DEFAULT 0,
-			last_sync_at INTEGER NOT NULL DEFAULT 0,
-			last_ok_at INTEGER NOT NULL DEFAULT 0,
-			last_error TEXT NOT NULL DEFAULT '',
-			lock_until INTEGER NOT NULL DEFAULT 0,
-			dirty INTEGER NOT NULL DEFAULT 0,
-			created_at INTEGER NOT NULL
-		)`).run().catch(error => {
+		const pending = initSchema(db).catch(error => {
 			ready.delete(db);
 			throw error;
 		});
@@ -33,7 +48,7 @@ async function ensure(c) {
 	await ready.get(db);
 }
 
-const COLUMNS = `id, name, url, api_token AS apiToken, domains, status, cursor, pending,
+const COLUMNS = `id, name, url, api_token AS apiToken, domains, status, instance_id AS instanceId, cursor, pending,
 	synced_total AS syncedTotal, last_sync_at AS lastSyncAt, last_ok_at AS lastOkAt, last_error AS lastError, created_at AS createdAt`;
 
 function parseRow(row) {
@@ -61,14 +76,14 @@ const subWorkerStore = {
 		return parseRow(await c.env.db.prepare(`SELECT ${COLUMNS} FROM sub_worker WHERE id = ?`).bind(id).first());
 	},
 
-	async add(c, { name, url, apiToken, domains }) {
+	async add(c, { name, url, apiToken, domains, instanceId }) {
 		await ensure(c);
 		return parseRow(await c.env.db.prepare(
-			`INSERT INTO sub_worker (name, url, api_token, domains, created_at) VALUES (?, ?, ?, ?, ?) RETURNING ${COLUMNS}`
-		).bind(name, url, apiToken, JSON.stringify(domains || []), Date.now()).first());
+			`INSERT INTO sub_worker (name, url, api_token, domains, instance_id, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING ${COLUMNS}`
+		).bind(name, url, apiToken, JSON.stringify(domains || []), instanceId, Date.now()).first());
 	},
 
-	async update(c, id, patch) {
+	async update(c, id, patch, { owner, expected } = {}) {
 		await ensure(c);
 		const map = {
 			name: 'name',
@@ -76,6 +91,7 @@ const subWorkerStore = {
 			apiToken: 'api_token',
 			domains: 'domains',
 			status: 'status',
+			instanceId: 'instance_id',
 			cursor: 'cursor',
 			pending: 'pending',
 			lastSyncAt: 'last_sync_at',
@@ -83,10 +99,22 @@ const subWorkerStore = {
 			lastError: 'last_error'
 		};
 		const keys = Object.keys(patch).filter(key => map[key] && patch[key] !== undefined);
-		if (!keys.length) return;
+		if (!keys.length) return true;
 		const values = keys.map(key => (key === 'domains' ? JSON.stringify(patch[key] || []) : patch[key]));
-		await c.env.db.prepare(`UPDATE sub_worker SET ${keys.map(key => `${map[key]} = ?`).join(', ')} WHERE id = ?`)
-			.bind(...values, id).run();
+		// 配置与换库操作不能打断同步，过期的同步任务也不能覆盖新配置。
+		const where = ['id = ?'];
+		values.push(id);
+		if (owner !== undefined) {
+			where.push('last_sync_at = ?', 'lock_until > ?');
+			values.push(owner, Date.now());
+		}
+		if (expected) {
+			where.push('lock_until <= ?', 'last_sync_at = ?', 'cursor = ?', 'instance_id = ?', 'url = ?', 'api_token = ?', 'last_error = ?');
+			values.push(Date.now(), expected.lastSyncAt, expected.cursor, expected.instanceId, expected.url, expected.apiToken, expected.lastError);
+		}
+		const result = await c.env.db.prepare(`UPDATE sub_worker SET ${keys.map(key => `${map[key]} = ?`).join(', ')} WHERE ${where.join(' AND ')}`)
+			.bind(...values).run();
+		return !!result.meta?.changes;
 	},
 
 	async remove(c, id) {
@@ -95,9 +123,9 @@ const subWorkerStore = {
 	},
 
 	/** 同步进度：每导入一封就前移，中途失败下次从这里接着拉 */
-	async advance(c, id, cursor, owner) {
-		const res = await c.env.db.prepare('UPDATE sub_worker SET cursor = ? WHERE id = ? AND cursor < ? AND last_sync_at = ?')
-			.bind(cursor, id, cursor, owner).run();
+	async advance(c, id, cursor, owner, instanceId) {
+		const res = await c.env.db.prepare('UPDATE sub_worker SET cursor = ? WHERE id = ? AND cursor < ? AND last_sync_at = ? AND instance_id = ? AND status = 1 AND lock_until > ?')
+			.bind(cursor, id, cursor, owner, instanceId, Date.now()).run();
 		if (!res.meta?.changes) throw new Error('Sync lease lost');
 	},
 

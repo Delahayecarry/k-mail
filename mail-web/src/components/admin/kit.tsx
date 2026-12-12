@@ -524,6 +524,7 @@ export function IconAction({
 interface ConfirmOptions {
   title: string
   description?: string
+  details?: React.ReactNode
   confirmText?: string
   danger?: boolean
 }
@@ -553,8 +554,9 @@ export function useConfirm(lang: Lang) {
       }}
       title={state?.title || ''}
       description={state?.description}
-      maxWidth="max-w-sm"
+      maxWidth={state?.details ? 'max-w-lg' : 'max-w-sm'}
     >
+      {state?.details}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={() => close(false)}>
           {lang === 'zh' ? '取消' : 'Cancel'}

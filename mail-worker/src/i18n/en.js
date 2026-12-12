@@ -1,4 +1,7 @@
 const en = {
+	invalidCleanupFilters: 'Choose a match mode and enter at least one valid cleanup filter.',
+	invalidCleanupDates: 'Provide a valid start and end time. The end must be after the start.',
+	cleanupPreviewRequired: 'The cleanup preview is missing, expired or out of date. Refresh the page and preview again.',
 	IncorrectPwd: 'Incorrect password',
 	addAccountDisabled: 'Add Email Address feature is disabled',
 	regDisabled: 'Sign up is disabled',
@@ -70,6 +73,10 @@ const en = {
 	subWorkerNotFound: 'Sub-server not found',
 	subWorkerDisabled: 'The sub-server is disabled; enable it before syncing',
 	subWorkerBusy: 'A sync is already running; try again shortly',
+	subWorkerUpgrade: 'Sync paused. Upgrade the receiving sub-server to 1.2.0 or later.',
+	subWorkerChanged: 'The receiving database has changed. Review and confirm the new database.',
+	subWorkerRollback: 'The queue and main site disagree on sync progress. Review and reset the cursor.',
+	subWorkerStale: 'The sub-server or its progress changed. Refresh the list and confirm again.',
 	subWorkerReceiveClosed: 'Receiving is turned off; turn it on to sync mail from sub-servers',
 	tgOwnTokenInvalid: 'Invalid bot token. Copy the full token from @BotFather',
 	tgOwnTokenIsSite: 'This is the site\'s shared bot; no need to add it',

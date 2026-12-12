@@ -27,7 +27,8 @@ export async function saveReceived(env, params, attachments, source) {
 	if (source) {
 		// 旧同步任务失去锁或同一封已提交时，子查询返回 NULL，触发 user_id 非空约束，整批回滚。
 		values.userId = sql`(SELECT ${params.userId} FROM sub_worker WHERE id = ${source.id}
-			AND last_sync_at = ${source.owner} AND cursor < ${source.cursor} AND status = 1)`;
+			AND instance_id = ${source.instanceId} AND last_sync_at = ${source.owner}
+			AND lock_until > ${Date.now()} AND cursor < ${source.cursor} AND status = 1)`;
 	}
 	const statements = [prepare(db.insert(email).values(values).returning({ emailId: email.emailId, createTime: email.createTime }))];
 	// D1 batch 内写入串行且不可交错，刚插入的自增 ID 即 MAX(email_id)。

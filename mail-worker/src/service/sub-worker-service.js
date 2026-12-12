@@ -23,6 +23,48 @@ const LOCK_TTL = 3 * 60_000;
 // 打开收件箱触发的同步，距上次不到这么久就跳过
 const LIST_SYNC_INTERVAL = 20_000;
 const MIN_TOKEN_LENGTH = 32;
+const SYNC_ISSUES = {
+	upgrade_required: 'subWorkerUpgrade',
+	instance_changed: 'subWorkerChanged',
+	cursor_rollback: 'subWorkerRollback'
+};
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+function pause(issue) {
+	const error = new BizError(t(SYNC_ISSUES[issue]), 409);
+	error.syncIssue = issue;
+	return error;
+}
+
+function savedIssue(row) {
+	const issue = row.lastError?.startsWith('sync:') && row.lastError.slice(5);
+	return Object.hasOwn(SYNC_ISSUES, issue) ? issue : null;
+}
+
+function validateQueue(info) {
+	if (typeof info.instanceId !== 'string' || !UUID.test(info.instanceId) || ![info.highWater, info.firstId, info.servedThrough]
+		.every(value => Number.isSafeInteger(value) && value >= 0)) throw pause('upgrade_required');
+}
+
+function queueIssue(row, info) {
+	validateQueue(info);
+	if (row.instanceId && row.instanceId !== info.instanceId) return 'instance_changed';
+	// 首次升级没有旧库身份，待取邮件与旧进度重叠时不能猜测已导入。
+	// 已绑定的库还需区分确认丢失与备份回退。清空队列不会重置自增序列。
+	const overlap = info.firstId > 0 && info.firstId <= row.cursor;
+	if (savedIssue(row) === 'cursor_rollback' || row.cursor > info.highWater ||
+		(overlap && (!row.instanceId || info.servedThrough < row.cursor))) return 'cursor_rollback';
+	return null;
+}
+
+async function editRow(c, row, patch) {
+	if (!await subWorkerStore.update(c, row.id, patch, { expected: row })) throw new BizError(t('subWorkerBusy'), 409);
+}
+
+async function syncPatch(c, row, owner, patch) {
+	if (!await subWorkerStore.update(c, row.id, patch, { owner })) throw new Error('Sync lease lost');
+	Object.assign(row, patch);
+}
 
 function executionCtx(c) {
 	try {
@@ -57,6 +99,12 @@ function normalizeDomains(list) {
 	return [...new Set((Array.isArray(list) ? list : []).map(normalizeDomain).filter(Boolean))].sort();
 }
 
+function requiredDomains(info) {
+	const domains = normalizeDomains(info.domains);
+	if (!domains.length) throw new BizError(t('subWorkerNoDomain'));
+	return domains;
+}
+
 function base64ToBytes(base64) {
 	const binary = atob(base64);
 	const bytes = new Uint8Array(binary.length);
@@ -76,6 +124,7 @@ async function callSub(url, apiToken, path, { method = 'GET', body, timeout = 15
 				...(body ? { 'content-type': 'application/json' } : {})
 			},
 			body: body ? JSON.stringify(body) : undefined,
+			redirect: 'manual',
 			signal: AbortSignal.timeout(timeout)
 		});
 	} catch (e) {
@@ -92,14 +141,24 @@ async function callSub(url, apiToken, path, { method = 'GET', body, timeout = 15
 	}
 	if (res.status === 401) throw new BizError(t('subWorkerTokenInvalid'));
 	if (!data || data.service !== 'k-mail-sub') throw new BizError(t('subWorkerBadResponse', { status: res.status }));
+	if (res.status === 409 && Object.hasOwn(SYNC_ISSUES, data.code)) throw pause(data.code);
 	if (!res.ok || data.ok === false) throw new BizError(data.error || t('subWorkerBadResponse', { status: res.status }));
 	return data;
+}
+
+// 旧子站的写接口会忽略 instanceId。独立路径确保切到旧版时只能失败。
+function writeQueue(row, action, body) {
+	return callSub(row.url, row.apiToken, '/api/v2/' + action, {
+		method: 'POST', body: { ...body, instanceId: row.instanceId }
+	});
 }
 
 /** 列表里返回给后台的样子：不带密钥 */
 function publicRow(row) {
 	const { apiToken, ...rest } = row;
-	return { ...rest, apiTokenTail: apiToken ? apiToken.slice(-4) : '' };
+	const syncIssue = savedIssue(row);
+	return { ...rest, syncIssue, lastError: syncIssue ? t(SYNC_ISSUES[syncIssue]) : row.lastError,
+		apiTokenTail: apiToken ? apiToken.slice(-4) : '' };
 }
 
 const subWorkerService = {
@@ -114,6 +173,7 @@ const subWorkerService = {
 		if (!token && id) token = (await subWorkerStore.get(c, Number(id)))?.apiToken || '';
 		if (!token) throw new BizError(t('subWorkerTokenRequired'));
 		const info = await callSub(normalizeUrl(url), token, '/api/info');
+		validateQueue(info);
 		return { name: info.name || '', version: info.version || '', domains: normalizeDomains(info.domains), pending: Number(info.pending) || 0 };
 	},
 
@@ -125,12 +185,14 @@ const subWorkerService = {
 		if (rows.some(row => row.url === normalized)) throw new BizError(t('subWorkerExists'));
 
 		const info = await callSub(normalized, token, '/api/info');
-		const domains = normalizeDomains(info.domains);
-		if (!domains.length) throw new BizError(t('subWorkerNoDomain'));
+		validateQueue(info);
+		if (rows.some(row => row.instanceId === info.instanceId)) throw new BizError(t('subWorkerExists'));
+		const domains = requiredDomains(info);
 
 		const row = await subWorkerStore.add(c, {
 			name: String(name || '').trim().slice(0, 40) || info.name || new URL(normalized).hostname,
 			url: normalized,
+			instanceId: info.instanceId,
 			apiToken: token,
 			domains
 		});
@@ -157,13 +219,22 @@ const subWorkerService = {
 			if (patch.status === 0) await this.assertKeepsDomain(c, row);
 		}
 
-		// 地址或密钥改了：先确认连得上，顺便更新域名
+		// 保存地址不代表同意换库。确认前保留原绑定、域名和进度。
 		if (patch.url || patch.apiToken) {
 			const info = await callSub(patch.url || row.url, patch.apiToken || row.apiToken, '/api/info');
-			patch.domains = normalizeDomains(info.domains);
+			const issue = queueIssue(row, info);
+			if ((await subWorkerStore.list(c)).some(other => other.id !== row.id &&
+				(other.url === (patch.url || row.url) || other.instanceId === info.instanceId))) throw new BizError(t('subWorkerExists'));
+			if (issue) {
+				patch.lastError = 'sync:' + issue;
+			} else {
+				patch.instanceId = info.instanceId;
+				patch.domains = requiredDomains(info);
+				if (savedIssue(row)) patch.lastError = '';
+			}
 		}
 
-		await subWorkerStore.update(c, row.id, patch);
+		await editRow(c, row, patch);
 		await settingService.refresh(c);
 		return publicRow({ ...row, ...patch });
 	},
@@ -196,10 +267,48 @@ const subWorkerService = {
 		const row = await subWorkerStore.get(c, Number(id));
 		if (!row) throw new BizError(t('subWorkerNotFound'));
 		const info = await callSub(row.url, row.apiToken, '/api/info');
-		const domains = normalizeDomains(info.domains);
-		await subWorkerStore.update(c, row.id, { domains, pending: Number(info.pending) || 0 });
+		const issue = queueIssue(row, info);
+		if (issue) {
+			await editRow(c, row, { lastError: 'sync:' + issue });
+			throw pause(issue);
+		}
+		const domains = requiredDomains(info);
+		await editRow(c, row, { domains, pending: Number(info.pending) || 0 });
 		await settingService.refresh(c);
 		return publicRow({ ...row, domains });
+	},
+
+	async previewRebind(c, id) {
+		const row = await subWorkerStore.get(c, Number(id));
+		if (!row) throw new BizError(t('subWorkerNotFound'));
+		const info = await callSub(row.url, row.apiToken, '/api/info');
+		if (!queueIssue(row, info)) throw new BizError(t('subWorkerStale'), 409);
+		const domains = requiredDomains(info);
+		return { url: row.url, cursor: row.cursor, previousInstanceId: row.instanceId,
+			instanceId: info.instanceId, highWater: info.highWater, pending: info.pending, domains };
+	},
+
+	async rebind(c, params) {
+		const row = await subWorkerStore.get(c, Number(params.id));
+		if (!row) throw new BizError(t('subWorkerNotFound'));
+		if (row.instanceId !== params.previousInstanceId || row.cursor !== params.cursor || row.url !== params.url) {
+			throw new BizError(t('subWorkerStale'), 409);
+		}
+		const info = await callSub(row.url, row.apiToken, '/api/info');
+		if (!queueIssue(row, info) || info.instanceId !== params.instanceId) throw new BizError(t('subWorkerStale'), 409);
+		if ((await subWorkerStore.list(c)).some(other => other.id !== row.id && other.instanceId === info.instanceId)) {
+			throw new BizError(t('subWorkerExists'));
+		}
+		const domains = requiredDomains(info);
+		if (JSON.stringify(domains) !== JSON.stringify(params.domains) ||
+			!Number.isSafeInteger(params.highWater) || params.highWater > info.highWater) {
+			throw new BizError(t('subWorkerStale'), 409);
+		}
+		const patch = { instanceId: info.instanceId, cursor: 0, domains,
+			lastError: '', pending: Number(info.pending) || 0, lastOkAt: 0, lastSyncAt: 0 };
+		await editRow(c, row, patch);
+		await settingService.refresh(c);
+		return publicRow({ ...row, ...patch });
 	},
 
 	/**
@@ -218,41 +327,53 @@ const subWorkerService = {
 		}
 
 		const stats = { imported: 0, rejected: 0, skipped: 0, pending: 0, isolated: 0 };
+		let row;
 		try {
-			const row = await subWorkerStore.get(c, id);
+			row = await subWorkerStore.get(c, id);
+			if (!row || row.lastSyncAt !== owner || row.status !== 1) throw new Error('Sync lease lost');
+			// 首次升级在使用旧游标前核对新协议。若已检测到回退，不能等新邮件把序号追平后自行恢复。
+			if (!row.instanceId || retry || savedIssue(row)) {
+				const info = await callSub(row.url, row.apiToken, '/api/info');
+				const issue = queueIssue(row, info);
+				if (issue) throw pause(issue);
+				if (!row.instanceId) await syncPatch(c, row, owner, { instanceId: info.instanceId });
+			}
 			let cursor = row.cursor;
 			let domains = row.domains;
 			let reason = row.lastError?.startsWith('Isolated:') ? row.lastError.split(' · ')[1] : '';
-			if (retry) await callSub(row.url, row.apiToken, '/api/retry', { method: 'POST', body: {} });
+			if (retry) await writeQueue(row, 'retry', { cursor });
 			await subWorkerStore.takeDirty(c, id);
 
 			for (let page = 0; page < maxPages; page++) {
-				const data = await callSub(row.url, row.apiToken, `/api/pull?after=${cursor}&limit=${PAGE_SIZE}&isolate=1`, { timeout: 25_000 });
+				const path = `/api/pull?after=${cursor}&limit=${PAGE_SIZE}&isolate=1&instanceId=${row.instanceId}`;
+				const data = await callSub(row.url, row.apiToken, path, { timeout: 25_000 });
+				const issue = queueIssue({ ...row, cursor }, data);
+				if (issue) throw pause(issue);
 				stats.isolated = Number(data.isolated || 0);
 
 				// 子服务器改了 domain 变量：顺手更新主站的域名列表
-				const latestDomains = normalizeDomains(data.domains);
-				if (latestDomains.length && latestDomains.join(',') !== domains.join(',')) {
+				const latestDomains = requiredDomains(data);
+				if (latestDomains.join(',') !== domains.join(',')) {
 					domains = latestDomains;
-					await subWorkerStore.update(c, id, { domains });
+					await syncPatch(c, row, owner, { domains });
 					await settingService.refresh(c);
 				}
 
-				const items = (data.items || []).filter(item => Number(item.id) > cursor);
+				const items = data.items;
+				if (!Array.isArray(items)) throw new Error('Invalid mail queue');
 				for (const item of items) {
-					if (!Number.isSafeInteger(Number(item.id)) || Number(item.id) <= cursor) throw new Error('Invalid mail cursor');
+					if (!Number.isSafeInteger(item.id) || item.id <= cursor || item.id > data.highWater) throw new Error('Invalid mail cursor');
 					const outcome = await this.importOrIsolate(c, row, item, owner, data.isolated !== undefined,
 						() => this.importItem(c, row, domains, item, setting, ctx, owner),
 						error => { stats.isolated++; reason = error.message; });
 					stats[outcome]++;
 					cursor = Number(item.id);
-					if (outcome !== 'imported') await subWorkerStore.advance(c, id, cursor, owner);
+					if (outcome !== 'imported') await subWorkerStore.advance(c, id, cursor, owner, row.instanceId);
 				}
 
-				if (items.length) {
-					// 删掉子服务器上已导入的邮件；失败不要紧，进度在主站，下次会跳过
-					await callSub(row.url, row.apiToken, '/api/ack', { method: 'POST', body: { upTo: cursor } })
-						.catch(e => console.warn('sub worker ack failed:', e.message));
+				if (items.length || (data.firstId > 0 && data.firstId <= cursor)) {
+					// 上次确认失败时也可重试。子站必须用同一实例和已拉取范围校验累计确认。
+					await writeQueue(row, 'ack', { upTo: cursor });
 				}
 
 				stats.pending = Math.max(0, Number(data.pending || 0) - items.length);
@@ -263,10 +384,12 @@ const subWorkerService = {
 			}
 
 			const lastError = stats.isolated ? `Isolated: ${stats.isolated} · ${reason || 'Retry required'}`.slice(0, 300) : '';
-			await subWorkerStore.update(c, id, { lastOkAt: Date.now(), lastError, pending: stats.pending });
+			await syncPatch(c, row, owner, { lastOkAt: Date.now(), lastError, pending: stats.pending });
 		} catch (e) {
-			console.error(`sub worker ${id} sync failed:`, e);
-			await subWorkerStore.update(c, id, { lastError: String(e.message || e).slice(0, 300) }).catch(() => {});
+			// 网络波动不能解除已经记录的暂停状态。
+			const issue = e.syncIssue || (row && savedIssue(row));
+			const lastError = issue ? 'sync:' + issue : String(e.message || e).slice(0, 300);
+			await subWorkerStore.update(c, id, { lastError }, { owner }).catch(() => {});
 			throw e;
 		} finally {
 			await subWorkerStore.unlock(c, id, owner).catch(() => {});
@@ -281,16 +404,16 @@ const subWorkerService = {
 			} catch (error) {
 				// 请求失败不代表事务失败；检查进度和锁，避免重投已提交的邮件。
 				const current = await subWorkerStore.get(c, row.id);
-				if (!current || current.lastSyncAt !== owner || !current.status || Date.now() >= owner + LOCK_TTL) {
+				if (!current || current.lastSyncAt !== owner || current.instanceId !== row.instanceId || !current.status || Date.now() >= owner + LOCK_TTL) {
 					throw new Error('Sync lease lost');
 				}
 				if (current.cursor >= Number(item.id)) return 'imported';
 				if (!supported) throw error;
-				if (!tries && !item.incomplete) {
+				if (!tries && !item.incomplete && !error.domainMismatch) {
 					await new Promise(resolve => setTimeout(resolve, 400));
 					continue;
 				}
-				await callSub(row.url, row.apiToken, '/api/isolate', { method: 'POST', body: { id: Number(item.id) } });
+				await writeQueue(row, 'isolate', { id: item.id });
 				onIsolated(error);
 				return 'skipped';
 			}
@@ -298,16 +421,16 @@ const subWorkerService = {
 	},
 
 	/**
-	 * 导入一封：返回 imported（入库）、rejected（被收信规则拒收）、skipped（不属于该子服务器的域名）。
-	 * 入库失败会抛出，进度不前移，下次重试。
+	 * 导入一封：返回 imported 或 rejected。无法投递的原件必须先隔离，不能直接确认删除。
 	 */
 	async importItem(c, row, domains, item, setting, ctx, owner) {
 		const to = String(item.to || '').trim().toLowerCase();
 		const domain = to.split('@').pop();
 		// 只接收子服务器自己域名下的邮件，避免子服务器往主站的其他域名里塞信
 		if (!to.includes('@') || !domains.includes(domain)) {
-			console.warn(`sub worker ${row.id}: skip mail ${item.id} to ${to}, domain not served by this sub worker`);
-			return 'skipped';
+			const error = new Error(`Mail #${item.id}: recipient domain is no longer served`);
+			error.domainMismatch = true;
+			throw error;
 		}
 
 		try {
@@ -318,7 +441,7 @@ const subWorkerService = {
 				to,
 				envelopeFrom: item.from || '',
 				setting,
-				source: { id: row.id, cursor: Number(item.id), owner }
+				source: { id: row.id, instanceId: row.instanceId, cursor: item.id, owner }
 			});
 			return outcome.rejected ? 'rejected' : 'imported';
 		} catch (e) {

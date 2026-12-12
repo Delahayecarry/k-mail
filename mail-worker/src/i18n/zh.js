@@ -1,4 +1,7 @@
 const zh = {
+	invalidCleanupFilters: '请至少填写一个有效的清理条件，并选择匹配方式',
+	invalidCleanupDates: '请同时填写有效的开始和结束时间，结束时间须晚于开始时间',
+	cleanupPreviewRequired: '清理预览缺失、已过期或条件有变，请刷新页面后重新预览',
 	IncorrectPwd: '密码输入错误',
 	addAccountDisabled: '添加邮箱功能已关闭',
 	regDisabled: '注册功能已关闭',
@@ -70,6 +73,10 @@ const zh = {
 	subWorkerNotFound: '子服务器不存在',
 	subWorkerDisabled: '子服务器已停用，启用后才能同步',
 	subWorkerBusy: '正在同步，请稍后再试',
+	subWorkerUpgrade: '已暂停同步，请先将收信子服务器升级到 1.2.0 或更高版本',
+	subWorkerChanged: '收信子服务器的数据库已变更，请核对后确认换库',
+	subWorkerRollback: '子站数据库的进度和主站不一致，请核对后重建同步进度',
+	subWorkerStale: '子站或同步进度已变更，请刷新列表后重新确认',
 	subWorkerReceiveClosed: '邮件接收已关闭，开启后才能同步子服务器的邮件',
 	tgOwnTokenInvalid: '机器人 Token 不正确，请从 @BotFather 复制完整的 Token',
 	tgOwnTokenIsSite: '这是站点的公共机器人，不需要单独添加',

@@ -88,6 +88,15 @@ app.post('/setting/subWorkerSync', async (c) => {
 	return c.json(result.ok(await subWorkerService.syncNow(c, id, retry === true)));
 });
 
+app.post('/setting/subWorkerRebindPreview', async (c) => {
+	const { id } = await c.req.json();
+	return c.json(result.ok(await subWorkerService.previewRebind(c, id)));
+});
+
+app.post('/setting/subWorkerRebind', async (c) => {
+	return c.json(result.ok(await subWorkerService.rebind(c, await c.req.json())));
+});
+
 app.delete('/setting/subWorkerDelete', async (c) => {
 	await subWorkerService.remove(c, c.req.query('id'));
 	return c.json(result.ok());

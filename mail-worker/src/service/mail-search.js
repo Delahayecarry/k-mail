@@ -3,6 +3,7 @@ import email from '../entity/email';
 import user from '../entity/user';
 import { attConst, emailConst } from '../const/entity-const';
 import BizError from '../error/biz-error';
+import { t } from '../i18n/i18n';
 
 const attachment = sql`EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = ${email.emailId} AND a.type = ${attConst.type.ATT})`;
 const code = sql`${email.code} != ''`;
@@ -18,6 +19,47 @@ function matches(column, pattern) {
 
 function contains(column, value) {
 	return matches(column, `%${escapeLike(value)}%`);
+}
+
+function textPattern(value, mode) {
+	const literal = escapeLike(value);
+	if (mode === 'eq') return literal;
+	if (mode === 'left') return `${literal}%`;
+	return `%${literal}%`;
+}
+
+function validUtcTime(value) {
+	if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) return false;
+	const date = new Date(value.replace(' ', 'T') + 'Z');
+	return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19).replace('T', ' ') === value;
+}
+
+// 预览与永久清理共用条件。拒绝未知字段或残缺日期，避免悄悄略过条件扩大范围。
+export function cleanupMailSearch(params) {
+	const fields = { sendName: email.name, subject: email.subject, sendEmail: email.sendEmail, toEmail: email.toEmail };
+	const { type, startTime = '', endTime = '' } = params;
+	const allowed = ['type', 'startTime', 'endTime', ...Object.keys(fields)];
+	if (!['eq', 'left', 'include'].includes(type) || Object.keys(params).some(key =>
+		!allowed.includes(key) || typeof params[key] !== 'string' || params[key].includes('\0')
+	)) throw new BizError(t('invalidCleanupFilters'), 400);
+
+	const filters = { type, startTime, endTime };
+	const conditions = [];
+	for (const [field, column] of Object.entries(fields)) {
+		const value = params[field]?.trim();
+		if (!value) continue;
+		filters[field] = value;
+		conditions.push(matches(column, textPattern(value, type)));
+	}
+	if (startTime || endTime) {
+		if (!validUtcTime(startTime) || !validUtcTime(endTime) || startTime >= endTime) {
+			throw new BizError(t('invalidCleanupDates'), 400);
+		}
+		conditions.push(sql`${email.createTime} >= ${startTime}`, sql`${email.createTime} < ${endTime}`);
+	}
+	if (!conditions.length) throw new BizError(t('invalidCleanupFilters'), 400);
+	conditions.push(sql`${email.status} != ${emailConst.status.SAVING}`);
+	return { conditions, filters };
 }
 
 // 发信的收件人是 JSON 数组，旧数据也可能用逗号或分号分隔。逐个地址匹配，排除显示名和 JSON 键名。
@@ -44,11 +86,7 @@ export function adminMailSearch(params) {
 	const conditions = [];
 	const patternFor = field => {
 		const value = (params.searchType === field ? params.text : params[`q.${field}`])?.trim();
-		if (!value) return '';
-		const literal = escapeLike(value);
-		if (params.textMatch === 'eq') return literal;
-		if (params.textMatch === 'left') return `${literal}%`;
-		return `%${literal}%`;
+		return value ? textPattern(value, params.textMatch) : '';
 	};
 	for (const [field, column] of Object.entries(adminFields)) {
 		const pattern = patternFor(field);
