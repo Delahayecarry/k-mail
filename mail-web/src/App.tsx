@@ -5,6 +5,7 @@ import { api, ApiError, setUnauthorizedHandler, type UserInfo, type WebsiteConfi
 import { type Lang } from '@/lib/i18n'
 import { ThemeProvider, useTheme } from '@/lib/theme'
 import { syncAppearance } from '@/lib/appearance-sync'
+import { clearTranslationCache } from '@/lib/translate'
 import { LoginScreen } from '@/components/LoginScreen'
 import { SiteNoticeHost, showSiteNotice } from '@/components/auth/SiteNotice'
 import { captureReauthorization, discardOAuthCallback } from '@/components/auth/oauth'
@@ -50,6 +51,7 @@ function AppShell() {
 
   const bootstrap = useCallback(async () => {
     const id = ++bootId.current
+    clearTranslationCache()
     appearance.current?.stop()
     appearance.current = null
     setBooting(true)

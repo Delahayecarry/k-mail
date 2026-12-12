@@ -3,6 +3,10 @@ import { DatabaseSync } from 'node:sqlite';
 import translateService from '../src/service/translate-service';
 import translateCacheService from '../src/service/translate-cache-service';
 import settingService from '../src/service/setting-service';
+import app from '../src/hono/hono';
+import userContext from '../src/security/user-context';
+import mailShareService from '../src/service/mail-share-service';
+import '../src/api/translate-api';
 import {
 	cleanOutput,
 	normalizeBaseUrl,
@@ -162,11 +166,36 @@ describe('translateService', () => {
 		// 翻译不需要推理，请求里关闭思考
 		expect(JSON.parse(init.body)).toMatchObject({ chat_template_kwargs: { enable_thinking: false }, reasoning_effort: 'none' });
 		expect(data.provider).toBe('Primary');
+		expect(data.model).toBe('demo-model');
 		expect(data.ms).toBeTypeOf('number');
 
+		setting = apiSetting({ translateProviders: [provider({ model: 'changed-model' })] });
 		const again = await translateService.translate(c, email, 'zh', null);
-		expect(again).toMatchObject({ subject: '[T] Hi', cached: true });
+		expect(again).toMatchObject({ subject: '[T] Hi', cached: true, model: 'demo-model' });
+		expect(again.ms).toBeUndefined();
 		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('站点管理员看到模型，普通用户和分享页读取同一份缓存时隐藏服务和模型', async () => {
+		const email = await translateService.userEmail(c, 1, 1);
+		setting = apiSetting({ translateProviders: [provider({ name: '11', model: 'example-model' })] });
+		c.env.admin = 'admin@example.test';
+		const user = vi.spyOn(userContext, 'getUser').mockReturnValue({ userId: 1, email: c.env.admin });
+		vi.spyOn(mailShareService, 'translateSource').mockResolvedValue(email);
+		const request = async path => (await app.request(path, {
+			method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ emailId: 1, lang: 'zh' })
+		}, c.env)).json();
+		const fresh = await request('/email/translate');
+		expect(fresh.data).toMatchObject({ provider: '11', model: 'example-model', cached: false });
+		expect((await request('/allEmail/translate')).data).toMatchObject({ model: 'example-model', cached: true });
+		user.mockReturnValue({ userId: 1, email: 'user@example.test' });
+		for (const path of ['/email/translate', '/allEmail/translate', '/mail-share/translate']) {
+			const { data } = await request(path);
+			expect(data.cached).toBe(true);
+			expect(data).not.toHaveProperty('model');
+			expect(data).not.toHaveProperty('provider');
+		}
 	});
 
 	it('没有纯文本时从 HTML 提取', async () => {
@@ -427,7 +456,30 @@ describe('translateService', () => {
 	});
 
 	describe('故障转移', () => {
-		const second = provider({ id: 'b', name: 'Backup', baseUrl: 'https://backup.example.com/v1', apiKey: 'sk-b' });
+		const second = provider({ id: 'b', name: 'Backup', model: 'backup-model', baseUrl: 'https://backup.example.com/v1', apiKey: 'sk-b' });
+
+		it('两个同名服务分别翻译主题和正文，显示正文实际使用的备用模型', async () => {
+			setting = apiSetting({ translateProviders: [provider({ name: '11' }), { ...second, name: '11' }] });
+			fetchMock.mockImplementation(async (url, init) => {
+				const { messages, model } = JSON.parse(init.body);
+				if (model === 'demo-model' && messages[1].content !== 'Hi') return new Response('down', { status: 401 });
+				return new Response(JSON.stringify({ choices: [{ message: { content: model } }] }));
+			});
+			const data = await translateService.translate(c, await translateService.userEmail(c, 1, 1), 'zh', null);
+			expect(data).toMatchObject({ subject: 'demo-model', text: 'backup-model', model: 'backup-model' });
+		});
+
+		it('HTML 全部无效后只标注生成最终纯文本的模型', async () => {
+			setting = apiSetting({ translateProviders: [provider(), second] });
+			fetchMock.mockImplementation(async (url, init) => {
+				const { messages, model } = JSON.parse(init.body);
+				if (model === 'demo-model' && !messages[1].content.startsWith('[')) return new Response('down', { status: 401 });
+				const content = model === 'demo-model' ? 'invalid JSON' : '你好';
+				return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+			});
+			const data = await translateService.translate(c, { emailId: 31, content: '<p>Hello</p>' }, 'zh', null, 'html');
+			expect(data).toMatchObject({ format: 'text', text: '你好', model: 'backup-model' });
+		});
 
 		it('前一个服务出错时先重试一次再换下一个，同一次翻译里不再用出错的服务', async () => {
 			setting = apiSetting({ translateProviders: [provider(), second] });
@@ -440,6 +492,7 @@ describe('translateService', () => {
 			const data = await translateService.translate(c, { emailId: 30, subject: 'Hi', text, content: '' }, 'zh', null);
 			expect(data.subject).toBe('[B] Hi');
 			expect(data.provider).toBe('Backup');
+			expect(data.model).toBe('backup-model');
 			const primaryCalls = fetchMock.mock.calls.filter(([url]) => url.startsWith('https://llm.example.com')).length;
 			const backupCalls = fetchMock.mock.calls.length - primaryCalls;
 			// 并发发出的请求各自在主服务上试两次（503 属于偶发错误，重试一次），再换备用
@@ -530,6 +583,7 @@ describe('translateService', () => {
 		const email = await translateService.userEmail(c, 1, 1);
 		const data = await translateService.translate(c, email, 'zh', null);
 		expect(data.subject).toBe('AI: Hi');
+		expect(data.model).toBe(DEFAULT_WORKERS_AI_MODEL);
 		expect(c.env.ai.run).toHaveBeenCalledWith(DEFAULT_WORKERS_AI_MODEL, expect.objectContaining({ max_tokens: 4096 }));
 		expect(fetchMock).not.toHaveBeenCalled();
 	});

@@ -275,11 +275,11 @@ export function EmailDetail({
 
   // 换邮件或切换界面语言时丢弃当前译文，进行中的请求结果也不再采用
   useEffect(() => {
-    translateReq.current++
     setCoverage(null)
     setTranslations({})
     setShowTranslation(false)
     setTranslating(false)
+    return () => { translateReq.current++ }
   }, [email?.emailId, lang])
 
   const effectivePaper: 'auto' | 'light' | 'dark' =
@@ -386,9 +386,10 @@ export function EmailDetail({
     setTranslating(true)
     try {
       const result = await onTranslate(email, lang, format)
+      if (req !== translateReq.current) return
       // 临时降级和部分失败仅在当前邮件视图中展示，不能覆盖会话内的富文本结果。
       if (result.format === format && !result.partial) rememberTranslation(email.emailId, lang, format, result)
-      if (req === translateReq.current) store(result)
+      store(result)
     } catch (err) {
       if (req === translateReq.current) toast.error(err instanceof Error ? err.message : String(err))
     } finally {
@@ -414,13 +415,15 @@ export function EmailDetail({
     if (translation) setCoverage({ result: translation, applied, total })
   }
 
-  // 由哪个服务翻译、用了多久；命中服务端缓存时只标注来自缓存
+  // 缓存只显示生成这份译文时记录的模型，旧缓存没有模型名时不推测。
   const translationMeta = (() => {
     if (!translation) return ''
-    if (translation.cached) return t('translateFromCache')
     const parts: string[] = []
-    if (translation.provider) parts.push(t('translateByProvider').replace('{provider}', translation.provider))
-    if (typeof translation.ms === 'number') {
+    const model = translation.model?.trim()
+    if (model) parts.push(t('translateByModel').replace('{model}', () => model))
+    if (translation.cached) {
+      parts.push(t('translateFromCache'))
+    } else if (typeof translation.ms === 'number') {
       parts.push(t('translateSeconds').replace('{s}', (translation.ms / 1000).toFixed(1)))
     }
     return parts.join(' · ')
@@ -447,7 +450,7 @@ export function EmailDetail({
         <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-fg-3">
           <Languages className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span>{t('translateNote')}</span>
-          {translationMeta && <span className="tabular-nums text-fg-3/80">· {translationMeta}</span>}
+          {translationMeta && <span className="min-w-0 [overflow-wrap:anywhere] tabular-nums text-fg-3/80">· {translationMeta}</span>}
           {translation.truncated && (
             <span className="text-amber-600 dark:text-amber-400">
               {t(segmentMap ? 'translateTruncatedHtml' : 'translateTruncated')}

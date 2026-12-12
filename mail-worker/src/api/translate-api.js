@@ -12,10 +12,10 @@ const formatOf = params => (params.format === 'html' ? 'html' : 'text');
 const isAdmin = (c, user) => user.email === c.env.admin;
 const userQuota = (c, user) => isAdmin(c, user) ? null : { scope: 'translate-user', subject: user.userId };
 
-// 翻译服务名可能是接口域名，只给站点管理员看
-const forViewer = (data, showProvider) => {
-	if (showProvider) return data;
-	const { provider, ...rest } = data;
+// 服务名和模型配置仅对站点管理员可见，缓存命中也走相同的过滤。
+const forViewer = (data, showDetails) => {
+	if (showDetails) return data;
+	const { provider, model, ...rest } = data;
 	return rest;
 };
 

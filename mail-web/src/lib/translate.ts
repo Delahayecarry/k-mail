@@ -52,6 +52,10 @@ export function isLikelyLang(text: string, lang: Lang): boolean {
 const cache = new Map<string, TranslateResult>()
 const CACHE_LIMIT = 50
 
+export function clearTranslationCache() {
+  cache.clear()
+}
+
 export function getCachedTranslation(emailId: number, lang: Lang, format: TranslateFormat) {
   return cache.get(`${emailId}:${lang}:${format}`)
 }

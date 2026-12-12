@@ -64,11 +64,11 @@ function orderByHealth(providers) {
 
 /** 本次翻译主要由哪个服务完成（调用次数最多的） */
 function mainProvider(used) {
-	let best = '';
+	let best;
 	let count = 0;
-	for (const [name, n] of used) {
+	for (const [provider, n] of used) {
 		if (n > count) {
-			best = name;
+			best = provider;
 			count = n;
 		}
 	}
@@ -154,15 +154,20 @@ const translateService = {
 		if (quota) await this.consumeQuota(c, setting, quota);
 
 		const start = Date.now();
+		// 主题与正文可能由不同模型完成，署名以正文为准，只有主题时再取主题模型。
+		const subjectChain = { ...chain, used: new Map() };
 		const [subject, body] = await Promise.all([
-			this.translateText(c, chain, lang, String(email.subject || '').trim()),
+			this.translateText(c, subjectChain, lang, String(email.subject || '').trim()),
 			cacheFormat === 'html' ? this.translateHtml(c, chain, lang, html) : this.translateContent(c, chain, lang, email)
 		]);
 		// 段落全部失败才改译纯文本，主题只译一次，整个过程只计一次额度。
-		const result = { subject, ...(body || await this.translateContent(c, chain, lang, email)) };
+		if (!body) chain.used.clear(); // 未被采用的 HTML 结果不参与模型署名
+		const translated = body || await this.translateContent(c, chain, lang, email);
+		const main = mainProvider(chain.used) || mainProvider(subjectChain.used);
+		const result = { subject, ...translated, model: main?.model };
 		const ms = Date.now() - start;
-		const provider = mainProvider(chain.used);
-		console.log(`translate email=${email.emailId} lang=${lang} format=${result.format} provider=${provider} calls=${chain.calls} ms=${ms}`
+		const provider = main?.name;
+		console.log(`translate email=${email.emailId} lang=${lang} format=${result.format} provider=${provider || ''} calls=${chain.calls + subjectChain.calls} ms=${ms}`
 			+ (chain.skip.size ? ` failed=${[...chain.skip].map(p => p.name).join(',')}` : ''));
 		if (!result.partial) await translateCacheService.put(c, email.emailId, lang, result.format, result);
 		return { ...result, lang, cached: false, provider, ms, ...(!body && { fallback: true }) };
@@ -283,7 +288,7 @@ const translateService = {
 				if (!String(content ?? '').trim()) throw failed('empty response');
 				downUntil.delete(providerKey(provider));
 				chain.calls = (chain.calls || 0) + 1;
-				chain.used?.set(provider.name, (chain.used.get(provider.name) || 0) + 1);
+				chain.used?.set(provider, (chain.used.get(provider) || 0) + 1);
 				return content;
 			} catch (e) {
 				lastError = e;
