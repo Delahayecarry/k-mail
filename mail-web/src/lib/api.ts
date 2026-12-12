@@ -206,6 +206,10 @@ export interface TranslateResult {
   segments?: { src: string; dst: string }[]
   /** 正文过长，只翻译了前一部分 */
   truncated: boolean
+  /** 部分段落校验失败，留在原文中 */
+  partial?: boolean
+  /** 模型没有返回可用的段落译文，本次回退到纯文本 */
+  fallback?: boolean
   lang: string
   cached?: boolean
   /** 主要由哪个翻译服务完成（仅站点管理员可见） */

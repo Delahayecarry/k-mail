@@ -46,7 +46,9 @@ import {
   htmlToPlainText,
 } from '@/lib/utils'
 import { Button, Modal } from '@/components/ui'
-import { ShadowHtml } from '@/components/ShadowHtml'
+import { ShadowHtml, translatedBodyText } from '@/components/ShadowHtml'
+import { TranslatedText } from '@/components/TranslatedText'
+import { plainOf } from '@/lib/html-segments'
 import { SenderAvatar } from '@/components/SenderAvatar'
 import {
   describeSendFailure,
@@ -259,7 +261,7 @@ export function EmailDetail({
   const [showTranslation, setShowTranslation] = useState(false)
   const [translating, setTranslating] = useState(false)
   const translateReq = useRef(0)
-  const segmentFallback = useRef(false)
+  const [coverage, setCoverage] = useState<{ result: TranslateResult; applied: number; total: number } | null>(null)
 
   useEffect(() => {
     setCopiedCode(false)
@@ -274,7 +276,7 @@ export function EmailDetail({
   // 换邮件或切换界面语言时丢弃当前译文，进行中的请求结果也不再采用
   useEffect(() => {
     translateReq.current++
-    segmentFallback.current = false
+    setCoverage(null)
     setTranslations({})
     setShowTranslation(false)
     setTranslating(false)
@@ -307,11 +309,19 @@ export function EmailDetail({
   const canTranslate =
     Boolean(onTranslate) && Boolean(email && (plainText || email.subject)) && (!alreadyInLang || hasAnyTranslation)
   const showingTranslation = Boolean(translation && showTranslation)
+  const matched = coverage?.result === translation ? coverage : null
+  const unmatched = matched?.applied === 0
   const segmentMap = useMemo(
     () =>
-      translation?.format === 'html' && translation.segments
+      translation?.format === 'html' && translation.segments?.length && !unmatched
         ? new Map(translation.segments.map((seg) => [seg.src, seg.dst]))
         : null,
+    [translation, unmatched]
+  )
+  const translatedPlain = useMemo(
+    () => translation?.format === 'html'
+      ? (translation.segments || []).map((seg) => plainOf(seg.dst)).join('\n\n')
+      : translation?.text || '',
     [translation]
   )
 
@@ -361,16 +371,14 @@ export function EmailDetail({
     }
   }
 
-  /** 请求 format 格式的译文，结果存到 storeAs 下（段落译文对不上时用纯文本译文顶替） */
-  const requestTranslation = async (format: TranslateFormat, storeAs: TranslateFormat = format) => {
+  const requestTranslation = async (format: TranslateFormat, retry = false) => {
     if (!onTranslate) return
     const store = (result: TranslateResult) => {
-      setTranslations((prev) => ({ ...prev, [storeAs]: result }))
+      setTranslations((prev) => ({ ...prev, [format]: result }))
       setShowTranslation(true)
     }
-    const cached = getCachedTranslation(email.emailId, lang, format)
+    const cached = !retry && getCachedTranslation(email.emailId, lang, format)
     if (cached) {
-      if (storeAs !== format) rememberTranslation(email.emailId, lang, storeAs, cached)
       store(cached)
       return
     }
@@ -378,8 +386,8 @@ export function EmailDetail({
     setTranslating(true)
     try {
       const result = await onTranslate(email, lang, format)
-      rememberTranslation(email.emailId, lang, format, result)
-      if (storeAs !== format) rememberTranslation(email.emailId, lang, storeAs, result)
+      // 临时降级和部分失败仅在当前邮件视图中展示，不能覆盖会话内的富文本结果。
+      if (result.format === format && !result.partial) rememberTranslation(email.emailId, lang, format, result)
       if (req === translateReq.current) store(result)
     } catch (err) {
       if (req === translateReq.current) toast.error(err instanceof Error ? err.message : String(err))
@@ -401,11 +409,9 @@ export function EmailDetail({
     void requestTranslation(wantFormat)
   }
 
-  // 页面上一个段落都没对上时（解析差异较大），改用纯文本译文
-  const handleSegmentsApplied = ({ applied }: { applied: number }) => {
-    if (applied > 0 || segmentFallback.current || translation?.format !== 'html') return
-    segmentFallback.current = true
-    void requestTranslation('text', 'html')
+  // 浏览器清理 HTML 后可能无法逐段匹配。这时直接显示已有译文，不再自动请求并消耗第二次额度。
+  const handleSegmentsApplied = ({ applied, total }: { applied: number; total: number }) => {
+    if (translation) setCoverage({ result: translation, applied, total })
   }
 
   // 由哪个服务翻译、用了多久；命中服务端缓存时只标注来自缓存
@@ -420,23 +426,14 @@ export function EmailDetail({
     return parts.join(' · ')
   })()
 
-  const translatedPlain =
-    translation?.format === 'html'
-      ? (translation.segments || [])
-          .map((seg) =>
-            seg.dst
-              .replace(/<\/?\d+\/?>/g, '')
-              .replace(/&lt;/g, '<')
-              .replace(/&gt;/g, '>')
-              .replace(/&amp;/g, '&')
-          )
-          .join('\n')
-      : translation?.text || ''
+  const separateOriginal = unmatched && translation?.format === 'html'
 
   const handleCopyBody = async () => {
-    const plain = showingTranslation ? translatedPlain : plainText
+    const plain = showingTranslation
+      ? (segmentMap && translatedBodyText(email.content, segmentMap)) || translatedPlain
+      : plainText
     if (!plain) return
-    const ok = await copyToClipboard(plain)
+    const ok = await copyToClipboard(showingTranslation && separateOriginal ? `${plain}\n\n${plainText}` : plain)
     if (ok) {
       setCopiedBody(true)
       toastCopied(t('copied'))
@@ -445,38 +442,55 @@ export function EmailDetail({
   }
 
   const bodyContent =
-    showingTranslation && translation?.format === 'html' && segmentMap ? (
+    showingTranslation && translation ? (
       <div>
         <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-fg-3">
           <Languages className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span>{t('translateNote')}</span>
           {translationMeta && <span className="tabular-nums text-fg-3/80">· {translationMeta}</span>}
           {translation.truncated && (
-            <span className="text-amber-600 dark:text-amber-400">{t('translateTruncatedHtml')}</span>
+            <span className="text-amber-600 dark:text-amber-400">
+              {t(segmentMap ? 'translateTruncatedHtml' : 'translateTruncated')}
+            </span>
+          )}
+          {wantFormat === 'html' && !segmentMap && (
+            <span className="text-amber-600 dark:text-amber-400">
+              {t(separateOriginal ? 'translateSeparate' : 'translatePlainFallback')}
+            </span>
+          )}
+          {segmentMap && (translation.partial || (!translation.truncated && matched && matched.applied < matched.total)) && (
+            <span className="text-amber-600 dark:text-amber-400">{t('translatePartial')}</span>
+          )}
+          {(translation.partial || translation.fallback) && (
+            <button
+              type="button"
+              onClick={() => void requestTranslation('html', true)}
+              disabled={translating}
+              className="cursor-pointer font-medium text-accent-ink hover:underline disabled:cursor-wait"
+            >
+              {t('translateRetryHtml')}
+            </button>
           )}
         </div>
-        <ShadowHtml
-          html={email.content}
-          linkSource={linkSourceOf(email)}
-          forcePaper={effectivePaper}
-          translations={segmentMap}
-          translateMode={uiPrefs.translateMode}
-          onTranslationApplied={handleSegmentsApplied}
-        />
-      </div>
-    ) : showingTranslation && translation ? (
-      <div>
-        <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-fg-3">
-          <Languages className="h-3.5 w-3.5 shrink-0 text-accent" />
-          <span>{t('translateNote')}</span>
-          {translationMeta && <span className="tabular-nums text-fg-3/80">· {translationMeta}</span>}
-          {translation.truncated && (
-            <span className="text-amber-600 dark:text-amber-400">{t('translateTruncated')}</span>
-          )}
-        </div>
-        <pre className="whitespace-pre-wrap break-words font-sans text-[13.5px] leading-relaxed text-fg">
-          {translation.text || '(Empty)'}
-        </pre>
+        {segmentMap ? (
+          <ShadowHtml
+            html={email.content}
+            linkSource={linkSourceOf(email)}
+            forcePaper={effectivePaper}
+            translations={segmentMap}
+            translateMode={uiPrefs.translateMode}
+            onTranslationApplied={handleSegmentsApplied}
+          />
+        ) : (
+          <>
+            <TranslatedText text={translatedPlain} original={plainText} linkSource={linkSourceOf(email)} />
+            {separateOriginal && (
+              <div className="mt-4 border-t border-line pt-4">
+                <ShadowHtml html={email.content} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
+              </div>
+            )}
+          </>
+        )}
       </div>
     ) : email.content && viewMode === 'html' ? (
       <ShadowHtml html={email.content} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
@@ -823,7 +837,7 @@ export function EmailDetail({
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 {isDark && email.content && viewMode === 'html' && (!showingTranslation || segmentMap) && (
                   <button
                     type="button"

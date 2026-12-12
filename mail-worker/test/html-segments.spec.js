@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { parseHTML } from 'linkedom';
+import emailUtils from '../src/utils/email-utils';
+import { applyTranslations } from '../../mail-web/src/lib/html-segments.ts';
 import {
 	batchSegments,
 	extractSegments,
@@ -61,6 +64,61 @@ describe('extractSegments', () => {
 	it('完整 HTML 文档只取 body', () => {
 		expect(segs('<!DOCTYPE html><html><head><title>Title</title></head><body><p>Body text</p></body></html>')).toEqual(['Body text']);
 	});
+
+	it.each([
+		'<body>BODY_TEXT</body>',
+		'<head><title>Title</title></head><BODY>BODY_TEXT</BODY>',
+		'<meta charset="utf-8"><html><body>BODY_TEXT</body></html>',
+		'<html><head></head><style>.foo{}</style><body>BODY_TEXT</body></html>',
+		'<!--<body>-->BODY_TEXT',
+	])('无标准外壳的邮件也能提取正文 %s', template => {
+		const content = template.replace('BODY_TEXT', '<h1>Invitation</h1><p>Hi&nbsp; there</p>');
+		expect(segs(content)).toEqual(['Invitation', 'Hi there']);
+		expect(emailUtils.htmlToText(content)).toBe('Invitation\nHi there');
+	});
+
+	it('忽略预览文字且不消耗长度，保留与邮箱紧邻的中文', () => {
+		const html = '<div style="display: none !important">Hidden preheader</div><p hidden>Hidden</p>' +
+			'<p>发给a@example.test的邀请</p>';
+		expect(extractSegments(html, 24)).toEqual({ segments: ['发给a@example.test的邀请'], truncated: false });
+		expect(segs('<a style="mso-hide:all">Accept invitation</a>')).toEqual(['Accept invitation']);
+	});
+});
+
+describe('提取和恢复邀请邮件', () => {
+	const invite = 'https://click.example.test/invite?code=' + 'ab-2F'.repeat(200);
+	const content = `<body><img src="logo.png"><h1>Invitation</h1>
+		<p>Welcome to Fish &amp;&nbsp; Chips</p><table><tr><td>
+		<a style="background:purple" href="${invite}">Accept invitation</a>
+		</td></tr></table><p>Visit <a href="https://help.example.test">Help Center</a>.</p></body>`;
+	const source = segs(content);
+	const translations = new Map(source.map((src, i) => [src, ['邀请', '欢迎加入 Fish &amp; Chips', '接受邀请', '请访问<1>帮助中心</1>。'][i]]));
+
+	it.each(['replace', 'bilingual'])('%s 保留图片、按钮样式与真实链接，双语按钮不重复', mode => {
+		expect(source).toEqual(['Invitation', 'Welcome to Fish &amp; Chips', 'Accept invitation', 'Visit <1>Help Center</1>.']);
+		const { document } = parseHTML(content.replace('&nbsp; ', ' '));
+		const root = document.querySelector('body');
+		const button = root.querySelector('td a');
+		expect(applyTranslations(root, translations, mode)).toEqual({ applied: 4, total: 4 });
+		expect(root.querySelector('img').getAttribute('src')).toBe('logo.png');
+		expect(root.querySelectorAll('td a')).toHaveLength(1);
+		expect(root.querySelector('td a')).toBe(button);
+		expect(button.getAttribute('href')).toBe(invite);
+		expect(button.textContent).toBe(mode === 'replace' ? '接受邀请' : 'Accept invitation接受邀请');
+		expect(root.querySelector('p').textContent).toContain('欢迎加入 Fish & Chips');
+		expect(root.querySelector('p a:last-child').getAttribute('href')).toBe('https://help.example.test');
+		expect(root.textContent).not.toContain(invite);
+	});
+
+	it('未匹配或标签不全时保留原段落，模型提供的标签只当作文本', () => {
+		const { document } = parseHTML(content);
+		const root = document.querySelector('body');
+		const changed = new Map([['Invitation', '<img src="model.png">'], [source[3], '帮助中心']]);
+		expect(applyTranslations(root, changed, 'replace')).toEqual({ applied: 1, total: 4 });
+		expect(root.querySelector('h1').textContent).toBe('<img src="model.png">');
+		expect(root.querySelectorAll('img')).toHaveLength(1);
+		expect(root.querySelector('p a').textContent).toBe('Help Center');
+	});
 });
 
 describe('占位符校验', () => {
@@ -70,6 +128,12 @@ describe('占位符校验', () => {
 		expect(sameStructure('<1>a</1><2>b</2>', '<2>乙</2><1>甲</1>')).toBe(true);
 		expect(sameStructure('<1><2>a</2></1>', '<1><2>a</1></2>')).toBe(false);
 		expect(sameStructure('<1/>', '<1/><1/>')).toBe(false);
+		expect(sameStructure('<1>a</1><2/>', '<1>甲<2/></1>')).toBe(false);
+		expect(sameStructure('<1/>', '</1/>')).toBe(false);
+		expect(sameStructure('Click <1>here</1>', '点这里<1> </1>')).toBe(false);
+		const emails = '<1>{{EMAIL_1}}</1> and <2>{{EMAIL_2}}</2>';
+		expect(sameStructure(emails, '<1>{{EMAIL_2}}</1>和<2>{{EMAIL_1}}</2>')).toBe(false);
+		expect(sameStructure(emails, '<2>{{EMAIL_2}}</2>和<1>{{EMAIL_1}}</1>')).toBe(true);
 		expect(placeholderSignature('<1>open')).toBeNull();
 	});
 });

@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
+import { hiddenInMail } from '../../../shared/html-segments.mts'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import relativeTime from 'dayjs/plugin/relativeTime'
@@ -158,10 +159,15 @@ const BLOCK_TAGS = new Set([
 export function htmlToPlainText(html?: string | null): string {
   if (!html) return ''
   const doc = new DOMParser().parseFromString(html, 'text/html')
-  doc.querySelectorAll('style, script, head, title, noscript, template').forEach((el) => el.remove())
+  return bodyToPlainText(doc.body)
+}
+
+/** 从独立的邮件 DOM 提取文字，调用时传入未挂载的节点。 */
+export function bodyToPlainText(body: Element): string {
+  body.querySelectorAll('style, script, head, title, noscript, template').forEach((el) => el.remove())
   // 邮件模板里常见的隐藏预览文字
-  doc.querySelectorAll<HTMLElement>('[style]').forEach((el) => {
-    if (/display\s*:\s*none|mso-hide\s*:\s*all/i.test(el.getAttribute('style') || '')) el.remove()
+  body.querySelectorAll('[style], [hidden]').forEach((el) => {
+    if (hiddenInMail(el)) el.remove()
   })
 
   let out = ''
@@ -189,7 +195,7 @@ export function htmlToPlainText(html?: string | null): string {
     }
     if (block) out += '\n'
   }
-  walk(doc.body)
+  walk(body)
 
   return out
     .split('\n')

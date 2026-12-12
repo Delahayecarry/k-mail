@@ -1,4 +1,5 @@
 import { parseHTML } from 'linkedom';
+import { hiddenInMail } from '../../../shared/html-segments.mts';
 
 const NAMED_ENTITIES = {
 	amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
@@ -40,16 +41,26 @@ const emailUtils = {
 			.trim();
 	},
 
-	htmlToText(content) {
+	htmlToText(content, { includeLinks = false } = {}) {
 		if (!content) return ''
 		try {
-			const wrappedContent = content.includes('<body')
-				? content
-				: `<!DOCTYPE html><html><body>${content}</body></html>`;
-			const { document } = parseHTML(wrappedContent);
-			document.querySelectorAll('style, script, title').forEach(el => el.remove());
-			let text = document.body.innerText;
-			return this.formatText(text);
+			// 为片段和不规范的完整邮件提供固定根节点，避免 linkedom 补出空 body。
+			const { document } = parseHTML(`<!DOCTYPE html><html><body>${content}</body></html>`);
+			document.querySelectorAll('head, style, script, title, noscript, template').forEach(el => el.remove());
+			document.querySelectorAll('[style], [hidden]').forEach(el => {
+				if (hiddenInMail(el)) el.remove();
+			});
+			if (includeLinks) {
+				// 与阅读器的纯文本视图一致，仅为可见的网页链接保留目标地址。
+				document.querySelectorAll('a[href]').forEach(anchor => {
+					const href = anchor.getAttribute('href').trim();
+					const label = anchor.textContent.trim();
+					if (/^https?:\/\/\S+$/i.test(href) && label && label !== href) {
+						anchor.appendChild(document.createTextNode(` (${href})`));
+					}
+				});
+			}
+			return this.formatText(document.body.innerText);
 		} catch (e) {
 			console.error(e)
 			return ''

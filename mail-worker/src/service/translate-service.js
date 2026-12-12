@@ -17,7 +17,8 @@ import {
 	splitChunks,
 	translateAvailable
 } from '../utils/translate-utils';
-import { batchSegments, extractSegments, parseJsonArray, sameStructure } from '../utils/html-segments';
+import { batchSegments, extractSegments, isTranslatable, parseJsonArray, sameStructure } from '../utils/html-segments';
+import { protectTokens } from '../utils/translation-tokens';
 
 const CHUNK_SIZE = 3000;
 const MAX_CHARS = 15000;
@@ -80,6 +81,24 @@ function normalizeLang(lang) {
 	return key;
 }
 
+function matchesSegments(cached, segments) {
+	return cached.format === 'html' && cached.segments?.length === segments.length && segments.every((src, i) => {
+		const pair = cached.segments[i];
+		return pair?.src === src && typeof pair.dst === 'string' && pair.dst.trim() && sameStructure(src, pair.dst);
+	});
+}
+
+function reassemble(parts, translations) {
+	const keys = new Set(parts.map(s => s.trim()).filter(s => translations.has(s)));
+	const values = new Set([...keys].map(s => translations.get(s)));
+	// 不接受多个不同片段都被模型回复成同一句话，否则会将整句在链接内外重复显示。
+	if (values.has(null) || (keys.size > 1 && values.size === 1)) return null;
+	return parts.map(part => {
+		const text = part.trim();
+		return translations.has(text) ? part.replace(text, () => translations.get(text)) : part;
+	}).join('');
+}
+
 const translateService = {
 
 	async available(c) {
@@ -124,23 +143,29 @@ const translateService = {
 		// 同一次翻译里，出过错的服务后续请求直接跳过；used 记录各服务完成的调用次数
 		const chain = { providers: orderByHealth(providers), skip: new Set(), used: new Map(), calls: 0 };
 
-		const html = format === 'html' && !!email.content;
-		// html 请求的缓存里可能是退回的纯文本译文，所以按请求的格式存取
-		const cacheFormat = html ? 'html' : 'text';
+		const html = format === 'html' && email.content ? extractSegments(email.content, MAX_CHARS) : null;
+		const cacheFormat = html?.segments.length ? 'html' : 'text';
 		const cached = await translateCacheService.get(c, email.emailId, lang, cacheFormat, setting.translateCacheDays);
-		if (cached) return { format: 'text', ...cached, lang, cached: true };
+		// 旧版曾将纯文本或只有个别段落的结果写到 html 键。仍能完整匹配的旧译文继续复用。
+		if (cached && (cacheFormat === 'text' || matchesSegments(cached, html.segments))) {
+			return { format: 'text', ...cached, lang, cached: true };
+		}
 
 		if (quota) await this.consumeQuota(c, setting, quota);
 
 		const start = Date.now();
-		const result = (html && await this.translateHtml(c, chain, lang, email))
-			|| { format: 'text', ...await this.translateContent(c, chain, lang, email) };
+		const [subject, body] = await Promise.all([
+			this.translateText(c, chain, lang, String(email.subject || '').trim()),
+			cacheFormat === 'html' ? this.translateHtml(c, chain, lang, html) : this.translateContent(c, chain, lang, email)
+		]);
+		// 段落全部失败才改译纯文本，主题只译一次，整个过程只计一次额度。
+		const result = { subject, ...(body || await this.translateContent(c, chain, lang, email)) };
 		const ms = Date.now() - start;
 		const provider = mainProvider(chain.used);
 		console.log(`translate email=${email.emailId} lang=${lang} format=${result.format} provider=${provider} calls=${chain.calls} ms=${ms}`
 			+ (chain.skip.size ? ` failed=${[...chain.skip].map(p => p.name).join(',')}` : ''));
-		await translateCacheService.put(c, email.emailId, lang, cacheFormat, result);
-		return { ...result, lang, cached: false, provider, ms };
+		if (!result.partial) await translateCacheService.put(c, email.emailId, lang, result.format, result);
+		return { ...result, lang, cached: false, provider, ms, ...(!body && { fallback: true }) };
 	},
 
 	/** 清空实例内记住的服务状态（测试用） */
@@ -175,41 +200,41 @@ const translateService = {
 		}
 	},
 
-	async translateContent(c, chain, lang, email) {
-		const source = emailUtils.formatText(emailUtils.decodeEntities(email.text || '')) || emailUtils.htmlToText(email.content || '');
-		const subject = String(email.subject || '').trim();
-		const truncated = source.length > MAX_CHARS;
-		const chunks = source ? splitChunks(truncated ? source.slice(0, MAX_CHARS) : source, CHUNK_SIZE) : [];
+	async translateText(c, chain, lang, source) {
+		if (!source) return '';
+		// 先保护再切块，避免超长的跟踪地址被截成两次模型请求。
+		const { masked, restore } = protectTokens(source);
+		// 例如主题里只有验证码的邮件，不必要求模型原样复述标记。
+		if (!/\p{L}/u.test(masked.replace(/\{\{[A-Z]+_\d+\}\}/g, ''))) return source;
+		const chunks = splitChunks(masked, CHUNK_SIZE);
 		const system = buildSystemPrompt(lang);
-
-		const [subjectOut, ...parts] = await Promise.all([
-			subject ? this.complete(c, chain, system, subject) : '',
-			...chunks.map(chunk => this.complete(c, chain, system, chunk))
-		]);
-
-		return { subject: subjectOut, text: parts.join('\n'), truncated };
+		const parts = await Promise.all(chunks.map(chunk => this.complete(c, chain, system, chunk)));
+		const output = restore(parts.join('\n'));
+		if (output === null) throw new BizError(t('translateTokenMismatch'));
+		return output;
 	},
 
-	async translateHtml(c, chain, lang, email) {
-		const { segments, truncated } = extractSegments(email.content, MAX_CHARS);
-		if (!segments.length) return null;
+	async translateContent(c, chain, lang, email) {
+		const source = emailUtils.formatText(emailUtils.decodeEntities(email.text || ''))
+			|| emailUtils.htmlToText(email.content || '', { includeLinks: true });
+		const text = await this.translateText(c, chain, lang, source.slice(0, MAX_CHARS));
+		return { format: 'text', text, truncated: source.length > MAX_CHARS };
+	},
 
-		const subject = String(email.subject || '').trim();
+	async translateHtml(c, chain, lang, { segments, truncated }) {
 		const system = buildHtmlSystemPrompt(lang);
-		const [subjectOut, ...results] = await Promise.all([
-			subject ? this.complete(c, chain, buildSystemPrompt(lang), subject) : '',
-			...batchSegments(segments, BATCH_CHARS, BATCH_COUNT).map(batch => this.translateBatch(c, chain, system, batch))
-		]);
-
+		const batches = batchSegments(segments, BATCH_CHARS, BATCH_COUNT);
+		const results = await Promise.all(batches.map(batch => this.translateBatch(c, chain, system, batch)));
 		const pairs = results.flat().filter(item => item.dst !== null);
-		// 几乎全部失败时，交给纯文本翻译
 		if (!pairs.length) return null;
-		return { format: 'html', subject: subjectOut, segments: pairs, truncated };
+		return { format: 'html', segments: pairs, truncated, partial: pairs.length < segments.length };
 	},
 
 	/** 返回 [{ src, dst }]，翻译失败的条目 dst 为 null；接口本身出错直接抛出 */
 	async translateBatch(c, chain, system, srcs, depth = 0) {
-		const output = parseJsonArray(cleanOutput(await this.call(c, chain, system, JSON.stringify(srcs))), srcs.length);
+		const protectedSegments = srcs.map(protectTokens);
+		const input = JSON.stringify(protectedSegments.map(item => item.masked));
+		const output = parseJsonArray(cleanOutput(await this.call(c, chain, system, input)), srcs.length);
 
 		if (!output) {
 			if (depth >= MAX_RETRY_DEPTH) return srcs.map(src => ({ src, dst: null }));
@@ -223,14 +248,24 @@ const translateService = {
 		}
 
 		const pairs = srcs.map((src, i) => {
-			const dst = output[i].trim();
-			return { src, dst: dst && sameStructure(src, dst) ? dst : null };
+			const { masked, restore } = protectedSegments[i];
+			const raw = output[i].trim().replace(/<(\d+)\s+\/>/g, '<$1/>');
+			return { src, dst: raw && sameStructure(masked, raw) ? restore(raw) : null };
 		});
 		const bad = pairs.filter(item => item.dst === null).map(item => item.src);
 		if (!bad.length || depth >= MAX_RETRY_DEPTH) return pairs;
 
-		const retried = new Map((await this.translateBatch(c, chain, system, bad, MAX_RETRY_DEPTH)).map(item => [item.src, item.dst]));
-		return pairs.map(item => (item.dst === null ? { src: item.src, dst: retried.get(item.src) ?? null } : item));
+		// 模型弄丢行内标签时只翻译各文字片段，由本地按原顺序拼回标签，不再让模型生成结构。
+		const fragments = bad.map(src => src.split(/(<\/?\d+\/?>)/g));
+		const pieces = [...new Set(fragments.flat().map(s => s.trim()).filter(isTranslatable))];
+		const retried = new Map();
+		for (const batch of batchSegments(pieces, BATCH_CHARS, BATCH_COUNT)) {
+			for (const item of await this.translateBatch(c, chain, system, batch, MAX_RETRY_DEPTH)) {
+				retried.set(item.src, item.dst);
+			}
+		}
+		const repaired = new Map(bad.map((src, i) => [src, reassemble(fragments[i], retried)]));
+		return pairs.map(item => item.dst === null ? { src: item.src, dst: repaired.get(item.src) ?? null } : item);
 	},
 
 	/** 按顺序尝试 chain 里的服务：超时、报错或返回空内容时换下一个，全部失败抛出最后一个错误 */

@@ -55,6 +55,13 @@ describe('translate-utils', () => {
 		expect(chunks.map(c => c.length)).toEqual([500, 500, 250]);
 	});
 
+	it('硬切不破坏 URL 标记', () => {
+		for (let i = 1; i < 9; i++) {
+			const chunks = splitChunks('x'.repeat(30 - i) + '{{URL_1}}' + 'y'.repeat(10), 30);
+			expect(chunks[1]).toMatch(/^\{\{URL_1\}\}/);
+		}
+	});
+
 	it('cleanOutput 去掉推理过程和代码块', () => {
 		expect(cleanOutput('<think>hmm</think>\n你好')).toBe('你好');
 		expect(cleanOutput('```\n你好\n世界\n```')).toBe('你好\n世界');
@@ -168,6 +175,38 @@ describe('translateService', () => {
 		expect(data.text).toBe('[T] From HTML');
 	});
 
+	it('只有 HTML 时的纯文本译文保留原网址，跳过隐藏预览和不可用地址', async () => {
+		const url = 'https://example.test/invite?key=test&ref=1';
+		const content = `<body><p style="display:none">Preview</p><p><a href="${url}">Accept</a></p>
+			<p><a href="javascript:alert(1)">Caption</a></p></body>`;
+		const data = await translateService.translate(c, { emailId: 12, content }, 'zh', null, 'text');
+		expect(data.text).toBe(`[T] Accept (${url})\nCaption`);
+		expect(JSON.parse(fetchMock.mock.calls[0][1].body).messages[1].content).toBe('Accept ({{URL_1}})\nCaption');
+	});
+
+	it('长链接、验证码和邮箱由本地还原，主题和纯文本都不发送这些值', async () => {
+		const url = 'https://example.test/ls/click?token=' + 'test-2F'.repeat(600) + '&id=654321';
+		const email = { emailId: 10, subject: 'Your code 123456', text: `Invite a@example.test\n${url}\nHelp` };
+		const data = await translateService.translate(c, email, 'zh', null);
+		expect(data).toMatchObject({ subject: '[T] ' + email.subject, text: '[T] ' + email.text });
+		expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body).messages[1].content)).toEqual([
+			'Your code {{CODE_1}}', 'Invite {{EMAIL_1}}\n{{URL_2}}\nHelp',
+		]);
+	});
+
+	it('模型破坏纯文本关键内容时不返回错误链接也不写缓存', async () => {
+		fetchMock.mockImplementation(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'https://wrong.test' } }] })));
+		await expect(translateService.translate(c, { emailId: 11, text: 'Visit https://example.test' }, 'zh', null))
+			.rejects.toMatchObject({ name: 'BizError' });
+		expect(cacheRows()).toBe(0);
+	});
+
+	it('主题只有验证码时原样保留，不发起额外模型请求', async () => {
+		const data = await translateService.translate(c, { emailId: 13, subject: '123456', text: 'Hello' }, 'zh', null);
+		expect(data.subject).toBe('123456');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
 	it('超长正文截断并分段', async () => {
 		const text = Array.from({ length: 400 }, (_, i) => `Paragraph ${i} `.repeat(5)).join('\n');
 		const data = await translateService.translate(c, { emailId: 9, subject: '', text, content: '' }, 'zh', null);
@@ -228,6 +267,7 @@ describe('translateService', () => {
 			fetchMock.mockImplementation(async (url, init) => {
 				const input = JSON.parse(init.body).messages[1].content;
 				if (input === 'Verify') return new Response(JSON.stringify({ choices: [{ message: { content: '验证' } }] }));
+				if (input.startsWith('Click ')) return new Response(JSON.stringify({ choices: [{ message: { content: '点击这里 ({{URL_1}}) 完成验证。\n谢谢' } }] }));
 				return reply(['点击<1>这里</1>完成验证。', '谢谢']);
 			});
 			const data = await translateService.translate(c, htmlEmail, 'zh', null, 'html');
@@ -245,7 +285,8 @@ describe('translateService', () => {
 			const again = await translateService.translate(c, htmlEmail, 'zh', null, 'html');
 			expect(again).toMatchObject({ format: 'html', cached: true });
 			// 纯文本翻译另有缓存
-			await translateService.translate(c, htmlEmail, 'zh', null, 'text');
+			const plain = await translateService.translate(c, htmlEmail, 'zh', null, 'text');
+			expect(plain.text).toBe('点击这里 (https://x.com) 完成验证。\n谢谢');
 			expect(cacheRows()).toBe(2);
 		});
 
@@ -260,7 +301,39 @@ describe('translateService', () => {
 			});
 			const data = await translateService.translate(c, htmlEmail, 'zh', null, 'html');
 			expect(data.segments).toEqual([{ src: 'Thanks', dst: '谢谢' }]);
+			expect(data.partial).toBe(true);
+			expect(cacheRows()).toBe(0);
 			expect(batchCalls).toBe(2);
+		});
+
+		it('标签丢失时重译文本片段并在本地恢复链接，保留无误的段落', async () => {
+			fetchMock.mockImplementationOnce(async () => reply(['点击这里验证。', '谢谢']))
+				.mockImplementationOnce(async () => reply(['点击', '这里', '进行验证。']));
+			const data = await translateService.translate(c, { ...htmlEmail, subject: '' }, 'zh', null, 'html');
+			expect(userInputs()[1]).toBe(JSON.stringify(['Click', 'here', 'to verify.']));
+			expect(data).toMatchObject({ format: 'html', partial: false, segments: [
+				{ dst: '点击 <1>这里</1> 进行验证。' }, { dst: '谢谢' }
+			] });
+		});
+
+		it('邀请邮件跳过旧纯文本降级缓存，段落恢复后按真实格式命中，整封仅计一次', async () => {
+			const url = 'https://click.example.test/ls/click?token=' + 'secret'.repeat(300);
+			const email = {
+				emailId: 25, subject: '', text: 'Invite\n' + url,
+				content: `<body><h1>Invitation</h1><p>From <a href="mailto:a@example.test">a@example.test</a></p>
+					<p><a href="${url}">Accept invitation</a></p></body>`,
+			};
+			await translateCacheService.put(c, 25, 'zh', 'html', { format: 'text', text: email.text });
+			setting = apiSetting({ translateDailyLimit: 1 });
+			const quota = { scope: 'translate-user', subject: 1 };
+			fetchMock.mockImplementationOnce(async () => reply(['邀请', '来自<1>{{EMAIL_1}}</1>', '接受邀请']));
+			const data = await translateService.translate(c, email, 'zh', quota, 'html');
+			expect(userInputs()).toEqual([JSON.stringify(['Invitation', 'From <1>{{EMAIL_1}}</1>', 'Accept invitation'])]);
+			expect(data).toMatchObject({ format: 'html', cached: false, segments: [
+				{ dst: '邀请' }, { dst: '来自<1>a@example.test</1>' }, { dst: '接受邀请' }
+			] });
+			expect(await translateService.translate(c, email, 'zh', quota, 'html')).toMatchObject({ format: 'html', cached: true });
+			expect(cacheRows()).toBe(1);
 		});
 
 		it('整批返回格式不对时拆开重试', async () => {
@@ -282,7 +355,12 @@ describe('translateService', () => {
 
 			fetchMock.mockImplementation(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'nope' } }] })));
 			const fallback = await translateService.translate(c, { ...htmlEmail, emailId: 22, text: 'Thanks' }, 'zh', null, 'html');
-			expect(fallback.format).toBe('text');
+			expect(fallback).toMatchObject({ format: 'text', fallback: true });
+			expect(userInputs().filter(input => input === 'Verify')).toHaveLength(1);
+			expect(db.prepare('SELECT DISTINCT format FROM translate_cache').all()).toEqual([{ format: 'text' }]);
+			fetchMock.mockImplementation(async () => reply(['点击<1>这里</1>完成验证。', '谢谢']));
+			const retry = await translateService.translate(c, { ...htmlEmail, emailId: 22, text: 'Thanks' }, 'zh', null, 'html');
+			expect(retry).toMatchObject({ format: 'html', cached: false });
 		});
 
 		it('次数只计一次', async () => {

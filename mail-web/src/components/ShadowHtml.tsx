@@ -1,12 +1,25 @@
 import { useEffect, useMemo, useRef } from 'react'
 import DOMPurify from 'dompurify'
 import { useTheme } from '@/lib/theme'
-import { cn } from '@/lib/utils'
+import { bodyToPlainText, cn } from '@/lib/utils'
 import { applyTranslations, BILINGUAL_CLASS, type TranslateMode } from '@/lib/html-segments'
 import { requestOpenLink, type LinkSource } from '@/lib/link-guard'
 
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
 const MIN_FIT_ZOOM = 0.5
+const MAIL_SANITIZE_OPTIONS = {
+  USE_PROFILES: { html: true },
+  FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta'],
+  ADD_ATTR: ['target'],
+}
+
+/** 从清理过的完整正文复制译文，保留重复段落、验证码、链接目标及未译内容。 */
+export function translatedBodyText(html: string, translations: Map<string, string>) {
+  const body = DOMPurify.sanitize(html, { ...MAIL_SANITIZE_OPTIONS, RETURN_DOM: true })
+  if (!body) return ''
+  const { applied } = applyTranslations(body, translations, 'replace')
+  return applied ? bodyToPlainText(body) : ''
+}
 
 /** 检测邮件是否自带复杂的固定背景色表格模板（如营销邮件），此类邮件在浅色信纸上可读性最佳 */
 function hasHardcodedTemplateBg(rawHtml: string): boolean {
@@ -51,11 +64,7 @@ export function ShadowHtml({
     if (!host) return
     const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' })
 
-    const clean = DOMPurify.sanitize(html, {
-      USE_PROFILES: { html: true },
-      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta'],
-      ADD_ATTR: ['target'],
-    })
+    const clean = DOMPurify.sanitize(html, MAIL_SANITIZE_OPTIONS)
 
     const fg = useDarkSurface ? '#e8ecf4' : '#18181b'
     const heading = useDarkSurface ? '#f8fafc' : '#09090b'

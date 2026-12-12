@@ -170,6 +170,7 @@ const zh = {
 	translateEmailNotExist: '邮件不存在',
 	translateLimit: '今日翻译次数已达上限（{{msg}} 次），请明天再试',
 	translateFailed: '翻译失败：{{msg}}',
+	translateTokenMismatch: '译文中的链接、邮箱或验证码不完整，请重新翻译',
 	perms: {
 		"邮件": "邮件",
 		"邮件发送": "邮件发送",

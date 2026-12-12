@@ -170,6 +170,7 @@ const en = {
 	translateEmailNotExist: 'Email does not exist',
 	translateLimit: 'Daily translation limit reached ({{msg}}). Please try again tomorrow',
 	translateFailed: 'Translation failed: {{msg}}',
+	translateTokenMismatch: 'The translation did not preserve links, email addresses or codes. Please try again.',
 	perms: {
 		"邮件": "Emails",
 		"邮件发送": "Send email",
