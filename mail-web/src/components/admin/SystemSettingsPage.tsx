@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { http, ApiError, getAssetUrl } from '@/lib/api'
+import { PROJECT_DOCS_URL } from '@/lib/project-links'
 import { Button, Input, Modal } from '@/components/ui'
 import { cn } from '@/lib/utils'
 import {
@@ -1540,7 +1541,7 @@ export default function SystemSettingsPage({
                   </a>
                 </SysRow>
                 <SysRow id="help" label={tt('help')}>
-                  <a href="https://docs.skymail.ink" target="_blank" rel="noreferrer">
+                  <a href={PROJECT_DOCS_URL} target="_blank" rel="noopener noreferrer">
                     <Button variant="secondary" size="sm" tabIndex={-1}>
                       <BookOpen className="h-3.5 w-3.5" />
                       {tt('document')}

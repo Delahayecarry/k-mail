@@ -181,17 +181,20 @@ export function DropdownContent({
 
 export function DropdownItem({
   children,
+  asChild,
   onSelect,
   danger,
   className,
 }: {
   children: React.ReactNode
+  asChild?: boolean
   onSelect?: () => void
   danger?: boolean
   className?: string
 }) {
   return (
     <DropdownMenu.Item
+      asChild={asChild}
       onSelect={onSelect}
       className={cn(
         'flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] outline-none cursor-pointer transition-colors duration-100 select-none',

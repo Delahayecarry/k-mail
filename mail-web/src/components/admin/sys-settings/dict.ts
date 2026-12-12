@@ -883,7 +883,7 @@ const en: Record<DictKey, string> = {
   hasUpdate: 'Update available',
   community: 'Community',
   help: 'Help',
-  document: 'Document',
+  document: 'Project docs',
 
   receiveEmailHint: 'When off, all domains reject incoming mail',
   sendEmailHint: 'Allow users to send mail from the app',

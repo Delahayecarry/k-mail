@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   BarChart3,
+  BookOpen,
+  ExternalLink,
   Inbox,
   Languages,
   LogOut,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react'
 import type { UserInfo } from '@/lib/api'
 import { getText, type Lang } from '@/lib/i18n'
+import { PROJECT_DOCS_URL } from '@/lib/project-links'
 import { ThemeModeSwitch } from '@/components/ThemeModeSwitch'
 import { cn, getAvatarTone, getInitials } from '@/lib/utils'
 import {
@@ -348,6 +351,13 @@ export function WorkspaceTopBar({
                 <span>{t('navAdmin')}</span>
               </DropdownItem>
             )}
+            <DropdownItem asChild>
+              <a href={PROJECT_DOCS_URL} target="_blank" rel="noopener noreferrer">
+                <BookOpen className="h-4 w-4 text-fg-3" />
+                <span>{t('projectDocs')}</span>
+                <ExternalLink className="ml-auto h-3.5 w-3.5 text-fg-3" />
+              </a>
+            </DropdownItem>
             <DropdownSeparator />
             <DropdownItem danger onSelect={onLogout}>
               <LogOut className="h-4 w-4" />
