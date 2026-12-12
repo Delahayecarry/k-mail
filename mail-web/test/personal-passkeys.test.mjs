@@ -1,0 +1,105 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { passkeyAvailability, verificationMethods } from '../src/components/auth/passkeys.ts'
+import {
+  startReauthorization, captureReauthorization, takeReauthorization, consumeOAuthCallback,
+} from '../src/components/auth/oauth.ts'
+
+test('站点不支持通行密钥时禁用操作，不展示开发环境提示', t => {
+  setup(t)
+  for (const lang of ['zh', 'en']) {
+    window.isSecureContext = false
+    assert.deepEqual(passkeyAvailability(lang), { available: false, hint: null })
+    window.isSecureContext = true
+    window.location = new URL('http://127.0.0.1:3001')
+    assert.deepEqual(passkeyAvailability(lang), { available: false, hint: null })
+  }
+})
+
+test('移除时不能用目标密钥自证，普通用户可选原密码或已绑定的 OAuth，站长改密仍须原密码', () => {
+  const keys = { list: [{ passkeyId: 'a' }], providers: ['github'] }
+  const methods = (action, owner = false, available = true) => verificationMethods(action, keys, owner, available)
+  assert.deepEqual(methods({ action: 'remove', passkeyId: 'a' }), ['github', 'password'])
+  assert.deepEqual(methods({ action: 'password' }), ['passkey', 'github', 'password'])
+  assert.deepEqual(methods({ action: 'password' }, true), ['password'])
+  assert.deepEqual(methods({ action: 'add', name: 'backup' }, false, false), ['github', 'password'])
+  keys.list.push({ passkeyId: 'b' })
+  assert.deepEqual(methods({ action: 'remove', passkeyId: 'a' }), ['passkey', 'github', 'password'])
+})
+
+function setup(t) {
+  const original = ['window', 'localStorage', 'sessionStorage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  const values = new Map()
+  const storage = {
+    setItem(key, value) { values.set(key, value) },
+    getItem(key) { return values.get(key) ?? null },
+    removeItem(key) { values.delete(key) },
+  }
+  let token = 'session-secret-1'
+  const location = { origin: 'https://mail.example.com', pathname: '/', search: '' }
+  const history = { replaceState(_, __, url) { Object.assign(location, { pathname: '/', search: '', href: url }) } }
+  for (const [name, value] of Object.entries({
+    localStorage: { getItem: () => token }, sessionStorage: storage, window: { location, history },
+  })) Object.defineProperty(globalThis, name, { configurable: true, value })
+  t.after(() => {
+    for (const [name, descriptor] of original) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else delete globalThis[name]
+    }
+  })
+  const action = { action: 'add', name: 'Personal' }
+  async function start() {
+    await startReauthorization('github', { githubClientId: 'public' }, 1, action)
+    const url = new URL(location.href)
+    assert.equal(url.searchParams.get('redirect_uri'), 'https://mail.example.com/login')
+    assert.equal(url.hostname, 'github.com')
+    assert.ok(![...values.values()].join('').includes(token))
+    return url.searchParams.get('state')
+  }
+  function callback(state) {
+    location.pathname = '/login'
+    location.search = '?code=oauth-code&state=' + state
+    captureReauthorization()
+    assert.equal(location.href, '/#/account?tab=profile')
+    assert.equal(consumeOAuthCallback(), null)
+    assert.equal(values.size, 0)
+  }
+  return { start, callback, rotate() { token = 'changed-session' }, action, values }
+}
+
+test('重新授权状态随机且单次有效，清理授权码后返回账户与安全，不进入普通登录', async t => {
+  const { start, callback, action } = setup(t)
+  const first = await start()
+  const second = await start()
+  assert.notEqual(first, second)
+  callback(second)
+  assert.deepEqual(await takeReauthorization(1), {
+    action, oauth: { provider: 'github', code: 'oauth-code', redirectUri: 'https://mail.example.com/login' },
+  })
+  assert.equal(await takeReauthorization(1), undefined)
+  callback(second)
+  assert.equal(await takeReauthorization(1), null)
+})
+
+test('重新授权拒绝不匹配的 state、账号、会话及已修改的操作', async t => {
+  const { start, callback, rotate, values } = setup(t)
+  callback((await start()) + '-mismatch')
+  assert.equal(await takeReauthorization(1), null)
+  callback(await start())
+  assert.equal(await takeReauthorization(2), null)
+  const state = await start()
+  for (const [key, value] of values) values.set(key, value.replace('Personal', 'Edited'))
+  callback(state)
+  assert.equal(await takeReauthorization(1), null)
+  callback(await start())
+  rotate()
+  assert.equal(await takeReauthorization(1), null)
+})
+
+test('重新授权超过五分钟后不可继续', async t => {
+  const { start, callback } = setup(t)
+  callback(await start())
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now + 5 * 60_000 + 1)
+  assert.equal(await takeReauthorization(1), null)
+})

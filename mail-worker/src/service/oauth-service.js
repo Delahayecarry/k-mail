@@ -26,13 +26,17 @@ const oauthService = {
 
 		userRow = await userService.selectByEmail(c, email);
 
-		orm(c).update(oauth).set({ userId: userRow.userId }).where(eq(oauth.oauthUserId, oauthUserId)).run();
-		const jwtToken = await loginService.login(c, { email, password: null }, true);
+		await orm(c).update(oauth).set({ userId: userRow.userId }).where(eq(oauth.oauthUserId, oauthUserId)).run();
+		const jwtToken = await loginService.loginVerifiedUser(c, userRow.userId);
 
 		return { userInfo: oauthRow, token: jwtToken}
 	},
 
 	async linuxDoLogin(c, params) {
+		return this.saveAndLogin(c, await this.linuxDoIdentity(c, params));
+	},
+
+	async linuxDoIdentity(c, params) {
 
 		const { code, redirectUri } = params;
 
@@ -77,10 +81,14 @@ const oauthService = {
 		userInfo.avatar = userInfo.avatar_url;
 		userInfo.platform = 'linuxdo';
 
-		return await this.saveAndLogin(c, userInfo)
+		return userInfo;
 	},
 
 	async githubLogin(c, params) {
+		return this.saveAndLogin(c, await this.githubIdentity(c, params));
+	},
+
+	async githubIdentity(c, params) {
 
 		const { code, redirectUri } = params;
 
@@ -129,10 +137,14 @@ const oauthService = {
 		userInfo.avatar = userInfo.avatar_url;
 		userInfo.platform = 'github';
 
-		return await this.saveAndLogin(c, userInfo);
+		return userInfo;
 	},
 
 	async googleLogin(c, params) {
+		return this.saveAndLogin(c, await this.googleIdentity(c, params));
+	},
+
+	async googleIdentity(c, params) {
 
 		const { code, redirectUri } = params;
 
@@ -176,25 +188,25 @@ const oauthService = {
 		userInfo.avatar = userInfo.picture;
 		userInfo.platform = 'google';
 
-		return await this.saveAndLogin(c, userInfo);
+		return userInfo;
 	},
 
 	async saveAndLogin(c, userInfo) {
 
 		const oauthRow = await this.saveUser(c, userInfo);
-		const userRow = await userService.selectByIdIncludeDel(c, oauthRow.userId);
-
-		if (!userRow) {
+		if (!oauthRow.userId) {
 			return { userInfo: oauthRow, token: null };
 		}
 
-		const JwtToken = await loginService.login(c, { email: userRow.email, password: null }, true);
+		const JwtToken = await loginService.loginVerifiedUser(c, oauthRow.userId);
 		return { userInfo: oauthRow, token: JwtToken };
 	},
 
 	async saveUser(c, userInfo) {
 
 		const userInfoRow = await this.getById(c, userInfo.oauthUserId);
+		// 不同提供商的主体 ID 可能相同，不能把已有的关联改写到另一个提供商。
+		if (userInfoRow && userInfoRow.platform !== userInfo.platform) throw new BizError(t('identityMismatch'), 403);
 
 		if (!userInfoRow) {
 			return await orm(c).insert(oauth).values(userInfo).returning().get();

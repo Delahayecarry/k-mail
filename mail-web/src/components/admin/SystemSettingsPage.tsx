@@ -90,6 +90,7 @@ import {
 } from './sys-settings/dialogs'
 
 const TRASH_DAY_PRESETS = [1, 3, 7, 15, 30, 60, 90]
+const PASSKEY_LIMITS = Array.from({ length: 20 }, (_, i) => ({ value: i + 1, label: String(i + 1) }))
 
 const DELIVERY_PROVIDERS = {
   resendTokens: { name: 'Resend', row: 'delivery', label: 'resendToken', hint: 'resendHint' },
@@ -438,6 +439,14 @@ export default function SystemSettingsPage({
 
   /** 高风险开关：切换前二次确认 */
   const dangerConfirm = (key: NumberKey, value: number) => {
+    if ((key === 'passwordLogin' || key === 'passkeyLogin') && value === 1) {
+      return {
+        title: tt(key === 'passwordLogin' ? 'passwordLoginConfirmTitle' : 'passkeyLoginConfirmTitle'),
+        description: tt(key === 'passwordLogin' ? 'passwordLoginConfirmDesc' : 'passkeyLoginConfirmDesc'),
+        confirmText: tt('confirmDisable'),
+        danger: true,
+      }
+    }
     if (key === 'syncDelete' && value === 0) {
       return {
         title: tt('syncDeleteConfirmTitle'),
@@ -838,6 +847,8 @@ export default function SystemSettingsPage({
 
   const dlg = renderDialog()
   const s = setting
+  const passwordOff = s.passwordLogin === 1
+  const needsPasskeys = !passwordOff && (s.passkeyLogin === 1 || s.passkeyRegister === 1)
   const trashDays = s.trashRetentionDays ?? 30
   const customTrashDays = !TRASH_DAY_PRESETS.includes(trashDays)
   const trashDayLabel = (n: number) => n === 1 ? tt('trashOneDay') : fmt(tt('trashDays'), { n })
@@ -983,8 +994,13 @@ export default function SystemSettingsPage({
           {activeSection === 'general' && (
             <>
               <SettingGroup id="access" title={sg.access}>
-                <SysRow id="register" label={tt('websiteReg')} hint={tt('websiteRegHint')}>
-                  {sw('register')}
+                <SysRow id="register" label={tt('websiteReg')} hint={tt(passwordOff ? 'websiteRegPaused' : 'websiteRegHint')}>
+                  <Switch
+                    aria-label={tt('websiteReg')}
+                    checked={!passwordOff && s.register === 0}
+                    disabled={!canSet || saving || passwordOff}
+                    onChange={on => changeField('register', on ? 0 : 1)}
+                  />
                 </SysRow>
                 <SysRow id="loginDomain" label={tt('loginDomain')} hint={tt('loginDomainHint')}>
                   {sw('loginDomain', 1, 0)}
@@ -1012,6 +1028,42 @@ export default function SystemSettingsPage({
                       { value: 1, label: tt('disable') },
                       { value: 2, label: tt('optional') },
                     ]}
+                  />
+                </SysRow>
+              </SettingGroup>
+
+              <SettingGroup id="signInMethods" title={sg.signInMethods}>
+                {(['passkeyLogin', 'passkeyRegister'] as const).map(key => (
+                  <SysRow key={key} id={key} label={tt(key)} hint={tt(passwordOff ? 'passkeyRequired' : `${key}Hint`)}>
+                    <Switch
+                      aria-label={tt(key)}
+                      checked={s[key] !== 1}
+                      disabled={!canSet || saving || passwordOff}
+                      onChange={on => changeField(key, on ? 0 : 1)}
+                    />
+                  </SysRow>
+                ))}
+                <SysRow id="passkeyMax" label={tt('passkeyMax')} hint={tt('passkeyMaxHint')}>
+                  <Select
+                    label={tt('passkeyMax')}
+                    value={s.passkeyMax ?? 10}
+                    onChange={n => changeField('passkeyMax', n)}
+                    options={PASSKEY_LIMITS}
+                    searchable={false}
+                    disabled={!canSet || saving}
+                    className="w-28"
+                  />
+                </SysRow>
+                <SysRow
+                  id="passwordLogin"
+                  label={tt('passwordLogin')}
+                  hint={tt(needsPasskeys ? 'passwordLoginNeedsPasskeys' : 'passwordLoginHint')}
+                >
+                  <Switch
+                    aria-label={tt('passwordLogin')}
+                    checked={!passwordOff}
+                    disabled={!canSet || !hasPerm('*') || saving || needsPasskeys}
+                    onChange={on => changeField('passwordLogin', on ? 0 : 1)}
                   />
                 </SysRow>
               </SettingGroup>

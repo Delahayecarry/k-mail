@@ -1,4 +1,8 @@
 import type { ActionLink } from '../../../shared/action-link'
+import type {
+  AuthenticationResponseJSON, RegistrationResponseJSON,
+  PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON,
+} from '@simplewebauthn/browser'
 
 const BASE_URL = import.meta.env.VITE_BASE_URL || '/api'
 
@@ -7,6 +11,11 @@ export function getApiBaseUrl() {
 }
 
 export interface WebsiteConfig {
+  /** 登录开关沿用站点设置，0 开启，1 关闭。 */
+  passkeyLogin?: number
+  passkeyRegister?: number
+  passwordLogin?: number
+  passkeyMax?: number
   trashRetentionDays?: number
   register: number
   title: string
@@ -522,7 +531,7 @@ export const api = {
     request('/star/cancel', { method: 'DELETE', params: { emailId } }),
 
   /** 第三方登录：用回调 code 换取登录态；token 为空表示首次登录，需要绑定邮箱 */
-  oauthLogin: (provider: 'linuxdo' | 'github' | 'google', code: string, redirectUri: string) =>
+  oauthLogin: (provider: OAuthProvider, code: string, redirectUri: string) =>
     request<{ token: string | null; userInfo: { oauthUserId: string; [key: string]: unknown } }>(
       `/oauth/${provider === 'linuxdo' ? 'linuxDo' : provider}/login`,
       { method: 'POST', body: { code, redirectUri } }
@@ -530,6 +539,59 @@ export const api = {
 
   oauthBindUser: (form: { email: string; oauthUserId: string; code?: string }) =>
     request<{ token: string }>('/oauth/bindUser', { method: 'PUT', body: form }),
+}
+
+export interface PersonalPasskey {
+  passkeyId: string
+  name: string
+  origin: string
+  createdAt: number
+  lastUsedAt: number | null
+}
+
+export type OAuthProvider = 'linuxdo' | 'github' | 'google'
+
+export interface PersonalPasskeys {
+  list: PersonalPasskey[]
+  providers: OAuthProvider[]
+}
+
+export type SecurityAction =
+  | { action: 'add'; name: string }
+  | { action: 'remove'; passkeyId: string }
+  | { action: 'password' }
+
+type AuthenticationProof = { challenge: string; response: AuthenticationResponseJSON }
+export type IdentityCheck =
+  | { password: string }
+  | { proof: AuthenticationProof }
+  | { oauth: { provider: OAuthProvider; code: string; redirectUri: string } }
+
+// 登录和个人凭证只使用个人接口。站长签发 API 密钥时另行发起验证。
+export const personalPasskeys = {
+  loginOptions: () => request<PublicKeyCredentialRequestOptionsJSON>('/login/passkey/options', {
+    method: 'POST', body: {}, timeout: 15000,
+  }),
+  login: (proof: AuthenticationProof) => request<{ token: string }>('/login/passkey', {
+    method: 'POST', body: { proof }, timeout: 30000,
+  }),
+  list: (signal: AbortSignal) => request<PersonalPasskeys>('/my/passkey/list', { signal, timeout: 15000 }),
+  options: (action: SecurityAction) => request<PublicKeyCredentialRequestOptionsJSON>('/my/passkey/options', {
+    method: 'POST', body: action, timeout: 15000,
+  }),
+  registerOptions: (name: string, auth: IdentityCheck) =>
+    request<PublicKeyCredentialCreationOptionsJSON>('/my/passkey/registerOptions', {
+      method: 'POST', body: { name, ...auth }, timeout: 30000,
+    }),
+  register: (name: string, proof: { challenge: string; response: RegistrationResponseJSON }) =>
+    request<PersonalPasskeys>('/my/passkey/register', { method: 'POST', body: { name, proof }, timeout: 30000 }),
+  rename: (passkeyId: string, name: string) =>
+    request<PersonalPasskeys>('/my/passkey/rename', { method: 'POST', body: { passkeyId, name }, timeout: 15000 }),
+  remove: (passkeyId: string, auth: IdentityCheck) =>
+    request<PersonalPasskeys>('/my/passkey/remove', { method: 'POST', body: { passkeyId, ...auth }, timeout: 30000 }),
+  changePassword: (password: string, auth: IdentityCheck) => request('/my/resetPassword', {
+    method: 'PUT', body: { password, ...('password' in auth ? { currentPassword: auth.password } : auth) }, timeout: 30000,
+  }),
 }
 
 type Params = Record<string, string | number | boolean | undefined | null>

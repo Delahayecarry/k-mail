@@ -50,3 +50,18 @@ export function authenticator() {
 		},
 	};
 }
+
+export function localD1(db) {
+	const prepare = (sql, args = []) => ({
+		bind: (...values) => prepare(sql, values),
+		first: async () => db.prepare(sql).get(...args) ?? null,
+		all: async () => ({ results: db.prepare(sql).all(...args) }),
+		run: async () => ({ meta: db.prepare(sql).run(...args) }),
+		raw: async () => {
+			const stmt = db.prepare(sql);
+			stmt.setReturnArrays(true);
+			return stmt.all(...args);
+		},
+	});
+	return { prepare, batch: statements => Promise.all(statements.map(s => s.all())) };
+}

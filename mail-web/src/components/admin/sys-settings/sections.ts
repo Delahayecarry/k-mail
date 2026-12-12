@@ -43,7 +43,7 @@ export const SYS_SETTING_SECTIONS: readonly SysSettingSectionMeta[] = [
     squircleClass: 'bg-gradient-to-b from-[#60A5FA] to-[#2563EB]',
     label: { zh: '基本设置', en: 'General' },
     shortLabel: { zh: '基本设置', en: 'General' },
-    desc: { zh: '管理用户注册、登录域名隐藏、注册码及多邮箱地址规则', en: 'User registration, sign-in domain visibility, invite codes, and mailbox rules' },
+    desc: { zh: '管理用户注册、登录域名、通行密钥和邮箱地址规则', en: 'Registration, sign-in domains, passkeys, and mailbox rules' },
   },
   {
     id: 'domains',
@@ -131,6 +131,7 @@ export const SYS_SETTING_SECTIONS: readonly SysSettingSectionMeta[] = [
 export const SYS_SUBGROUP_LABELS = {
   zh: {
     access: '注册与登录准入',
+    signInMethods: '登录方式',
     mailboxPolicy: '邮箱创建与数据生命周期',
     mailDomains: '域名列表',
     subWorkers: '收信子服务器',
@@ -154,6 +155,7 @@ export const SYS_SUBGROUP_LABELS = {
   },
   en: {
     access: 'Registration & Sign-in Access',
+    signInMethods: 'Sign-in methods',
     mailboxPolicy: 'Mailbox Rules & Data Lifecycle',
     mailDomains: 'Domain List',
     subWorkers: 'Receiving Sub-servers',

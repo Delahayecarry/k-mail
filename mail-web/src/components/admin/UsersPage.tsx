@@ -80,6 +80,7 @@ const DICT = {
     clickToSetRole: '点击修改身份',
     rowHint: '点击行查看详情',
     addUser: '添加用户',
+    passwordOff: '密码登录已关闭，暂不能添加密码账号',
     deleteSelected: '删除选中',
     selected: '已选 {n} 项',
     clearSelection: '取消选择',
@@ -185,6 +186,7 @@ const DICT = {
     clickToSetRole: 'Click to change role',
     rowHint: 'Click a row for details',
     addUser: 'Add user',
+    passwordOff: 'Enable password sign-in to add password accounts.',
     deleteSelected: 'Delete selected',
     selected: '{n} selected',
     clearSelection: 'Clear',
@@ -857,7 +859,9 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
       title={tt('title')}
       description={tt('desc')}
       actions={
-        canAdd ? (
+        canAdd && config.passwordLogin === 1 ? (
+          <span className="text-xs text-fg-3">{tt('passwordOff')}</span>
+        ) : canAdd ? (
           <Button variant="primary" onClick={openAdd}>
             <Plus className="h-4 w-4" />
             {tt('addUser')}

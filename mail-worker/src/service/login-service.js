@@ -10,7 +10,6 @@ import userContext from '../security/user-context';
 import verifyUtils from '../utils/verify-utils';
 import accountService from './account-service';
 import settingService from './setting-service';
-import saltHashUtils from '../utils/crypto-utils';
 import cryptoUtils from '../utils/crypto-utils';
 import turnstileService from './turnstile-service';
 import roleService from './role-service';
@@ -21,11 +20,20 @@ import { t } from '../i18n/i18n.js';
 import verifyRecordService from './verify-record-service';
 import securityRateLimit from './security-rate-limit-service';
 
+function checkAccount(user) {
+	if (!user) throw new BizError(t('notExistUser'));
+	if (user.isDel !== isDel.NORMAL) throw new BizError(t('isDelUser'));
+	if (user.status !== userConst.status.NORMAL) throw new BizError(t('isBanUser'));
+}
+
 const loginService = {
 
 	async register(c, params, oauth = false) {
 
 		const { email, password, token, code } = params;
+		if (!oauth && (await settingService.loginPolicy(c)).passwordLogin !== 0) {
+			throw new BizError(t('passwordLoginDisabled'), 403);
+		}
 
 		let { regKey, register, registerVerify, regVerifyCount, minEmailPrefix, emailPrefixFilter } = await settingService.query(c)
 
@@ -127,7 +135,7 @@ const loginService = {
 			}
 		}
 
-		const { salt, hash } = await saltHashUtils.hashPassword(password);
+		const { salt, hash } = await cryptoUtils.hashPassword(password);
 
 		let consumedCode = null
 		const usingRegKey = regKey !== settingConst.regKey.CLOSE && type
@@ -148,7 +156,8 @@ const loginService = {
 		let userId
 
 		try {
-			userId = await userService.insert(c, { email, regKeyId, password: hash, salt, type: type || defType });
+			const fields = { email, regKeyId, password: hash, salt, type: type || defType };
+			userId = oauth ? await userService.insert(c, fields) : await userService.insertPasswordUser(c, fields);
 			await accountService.insert(c, { userId: userId, email, name: emailUtils.getName(email) });
 		} catch (error) {
 			if (consumedCode) {
@@ -222,74 +231,47 @@ const loginService = {
 		return { type: regKeyRow.roleId, regKeyId: regKeyRow.regKeyId };
 	},
 
-	async login(c, params, noVerifyPwd = false) {
-
+	async login(c, params) {
 		const { email, password, token } = params;
-
-		if ((!email || !password) && !noVerifyPwd) {
-			throw new BizError(t('emailAndPwdEmpty'));
+		if (!email || !password) throw new BizError(t('emailAndPwdEmpty'));
+		if ((await settingService.loginPolicy(c)).passwordLogin !== 0) {
+			throw new BizError(t('passwordLoginDisabled'), 403);
 		}
 
-		if (!noVerifyPwd) {
-			await securityRateLimit.loginCredentials(c, email);
-			const { loginVerify, loginVerifyCount = 1 } = await settingService.query(c);
-			if (loginVerify === settingConst.loginVerify.OPEN ||
-				(loginVerify === settingConst.loginVerify.COUNT && !await verifyRecordService.consumeLoginAttempt(c, loginVerifyCount))) {
-				await turnstileService.verify(c, token);
-			}
+		await securityRateLimit.loginCredentials(c, email);
+		const { loginVerify, loginVerifyCount = 1 } = await settingService.query(c);
+		if (loginVerify === settingConst.loginVerify.OPEN ||
+			(loginVerify === settingConst.loginVerify.COUNT && !await verifyRecordService.consumeLoginAttempt(c, loginVerifyCount))) {
+			await turnstileService.verify(c, token);
 		}
 
 		const userRow = await userService.selectByEmailIncludeDel(c, email);
-
-		if (!userRow) {
-			throw new BizError(t('notExistUser'));
-		}
-
-		if(userRow.isDel === isDel.DELETE) {
-			throw new BizError(t('isDelUser'));
-		}
-
-		if(userRow.status === userConst.status.BAN) {
-			throw new BizError(t('isBanUser'));
-		}
-
-		if (!await cryptoUtils.verifyPassword(password, userRow.salt, userRow.password) && !noVerifyPwd) {
+		checkAccount(userRow);
+		if (!await cryptoUtils.verifyPassword(password, userRow.salt, userRow.password)) {
 			throw new BizError(t('IncorrectPwd'));
 		}
+		await securityRateLimit.loginSuccess(c, email);
+		await userService.upgradePasswordHash(c, userRow, password);
+		return this.issueSession(c, userRow);
+	},
 
-		if (!noVerifyPwd) {
-			await securityRateLimit.loginSuccess(c, email);
-			// 旧版 SHA-256 哈希在登录成功时静默升级为 PBKDF2。
-			const upgraded = await userService.upgradePasswordHash(c, userRow, password);
-			if (upgraded) {
-				Object.assign(userRow, upgraded);
-			}
-		}
+	// 仅接受经 WebAuthn 或已绑定的 OAuth 身份确认的内部用户 ID，签发前重新检查账号。
+	async loginVerifiedUser(c, userId) {
+		const user = await userService.selectByIdIncludeDel(c, userId);
+		checkAccount(user);
+		return this.issueSession(c, user);
+	},
 
+	async issueSession(c, userRow) {
 		const uuid = uuidv4();
 		const jwt = await JwtUtils.generateToken(c,{ userId: userRow.userId, token: uuid, gen: constant.AUTH_GEN });
 
-		let authInfo = await c.env.kv.get(KvConst.AUTH_INFO + userRow.userId, { type: 'json' });
-
-		if (authInfo && (authInfo.user.email === userRow.email)) {
-
-			if (authInfo.tokens.length > 10) {
-				authInfo.tokens.shift();
-			}
-
-			authInfo.tokens.push(uuid);
-
-		} else {
-
-			authInfo = {
-				tokens: [],
-				user: userRow,
-				refreshTime: dayjs().toISOString()
-			};
-
-			authInfo.tokens.push(uuid);
-
-		}
+		const previous = await c.env.kv.get(KvConst.AUTH_INFO + userRow.userId, { type: 'json' });
+		const tokens = previous?.user?.email === userRow.email ? previous.tokens.slice(-10) : [];
+		tokens.push(uuid);
+		// 登录方式共用原会话和注销机制，密码摘要及盐不写入会话。
+		const { password, salt, ...user } = userRow;
+		const authInfo = { tokens, user, refreshTime: dayjs().toISOString() };
 
 		await userService.updateUserInfo(c, userRow.userId);
 

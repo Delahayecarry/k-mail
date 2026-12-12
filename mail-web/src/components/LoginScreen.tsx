@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
   Link2,
   Loader2,
@@ -24,7 +25,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { toastCopied } from '@/lib/toast'
-import { api, ApiError, type WebsiteConfig } from '@/lib/api'
+import { api, ApiError, personalPasskeys, type WebsiteConfig } from '@/lib/api'
 import { useTheme } from '@/lib/theme'
 import { getText, type Lang } from '@/lib/i18n'
 import { cn, copyToClipboard } from '@/lib/utils'
@@ -49,6 +50,7 @@ import {
 } from '@/components/auth/oauth'
 import { GithubIcon, GoogleIcon, OAuthButtons } from '@/components/auth/OAuthButtons'
 import { OAuthBindDialog } from '@/components/auth/OAuthBindDialog'
+import { authenticatePasskey, passkeyAvailability } from '@/components/auth/passkeys'
 
 export interface LoginScreenProps {
   config: WebsiteConfig
@@ -521,9 +523,14 @@ export function LoginScreen({
     register: !!config.regVerifyOpen,
   })
   const [oauthLoading, setOAuthLoading] = useState(false)
+  const [passkeyLoading, setPasskeyLoading] = useState(false)
   const [bindUserId, setBindUserId] = useState<string | null>(null)
 
-  const allowRegister = config.register === 0
+  const allowPassword = config.passwordLogin !== 1
+  const allowRegister = allowPassword && config.register === 0
+  const showPasskey = mode === 'login' && config.passkeyLogin !== 1
+  const passkey = showPasskey && !preview ? passkeyAvailability(lang) : null
+  const busy = loading || oauthLoading || passkeyLoading
   const title = config.title || 'K-Mail'
   const providers = getEnabledProviders(config)
   const backgroundUrl = cvtR2Url(config.background, config)
@@ -603,6 +610,26 @@ export function LoginScreen({
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  async function submitPasskey() {
+    if (busy || !passkey?.available) return
+    clearGate()
+    setPasskeyLoading(true)
+    const token = localStorage.getItem('token')
+    const unchanged = () => token === localStorage.getItem('token')
+    try {
+      const options = await personalPasskeys.loginOptions()
+      if (!unchanged()) return
+      const proof = await authenticatePasskey(lang, options)
+      if (!proof || !unchanged()) return
+      const result = await personalPasskeys.login(proof)
+      if (unchanged()) onAuthenticated(result.token)
+    } catch (error) {
+      if (unchanged()) toast.error(errMessage(error))
+    } finally {
+      setPasskeyLoading(false)
+    }
+  }
 
   async function submitLogin() {
     const input = prefix.trim()
@@ -711,7 +738,7 @@ export function LoginScreen({
   }
 
   function submit() {
-    if (loading || oauthLoading) return
+    if (busy || preview || !allowPassword) return
     void (mode === 'login' ? submitLogin() : submitRegister())
   }
   submitRef.current = submit
@@ -758,6 +785,7 @@ export function LoginScreen({
                 type="button"
                 role="tab"
                 aria-selected={active}
+                disabled={busy}
                 onClick={() => setMode(tab)}
                 className={cn(
                   'relative z-10 h-8.5 rounded-full text-[13px] font-medium transition-colors cursor-pointer select-none',
@@ -778,7 +806,7 @@ export function LoginScreen({
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-3">
+      {allowPassword && <form onSubmit={handleSubmit} className="space-y-3">
         <EmailField
           value={prefix}
           onChange={setPrefix}
@@ -865,7 +893,7 @@ export function LoginScreen({
           type="submit"
           whileHover={prefersReducedMotion ? undefined : { scale: 1.008 }}
           whileTap={prefersReducedMotion ? undefined : { scale: 0.985 }}
-          disabled={loading || oauthLoading}
+          disabled={busy}
           className="group/btn relative mt-3 flex h-11 w-full items-center justify-center gap-2 overflow-hidden rounded-xl bg-accent px-5 text-sm font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_6px_20px_-4px_var(--c-accent-glow)] transition-colors hover:bg-accent-hover disabled:pointer-events-none disabled:opacity-55 cursor-pointer"
         >
           <span
@@ -881,13 +909,34 @@ export function LoginScreen({
             </>
           )}
         </motion.button>
-      </form>
+      </form>}
+
+      {showPasskey && (
+        <div className={allowPassword ? 'mt-3' : undefined}>
+          <button
+            type="button"
+            disabled={busy || passkey?.available === false}
+            onClick={submitPasskey}
+            className={cn(
+              'flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-60',
+              allowPassword
+                ? 'border-line-strong bg-surface text-fg hover:border-accent/40 hover:bg-surface-2'
+                : 'border-transparent bg-accent text-white hover:bg-accent-hover'
+            )}
+          >
+            {passkeyLoading ? <Loader2 className="size-4 animate-spin" /> :
+              <Fingerprint className={cn('size-4.5', allowPassword && 'text-accent-ink')} />}
+            {lang === 'zh' ? '使用 Passkey 登录' : 'Sign in with a passkey'}
+          </button>
+          {passkey?.hint && <p className="mt-2 text-xs text-fg-2">{passkey.hint}</p>}
+        </div>
+      )}
 
       <OAuthButtons
         providers={providers}
-        onSelect={(p) => startOAuth(p, config)}
+        onSelect={(p) => { if (!preview) startOAuth(p, config) }}
         label={at('orContinueWith')}
-        disabled={oauthLoading}
+        disabled={busy}
       />
     </>
   )

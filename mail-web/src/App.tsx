@@ -6,9 +6,11 @@ import { type Lang } from '@/lib/i18n'
 import { ThemeProvider, useTheme } from '@/lib/theme'
 import { LoginScreen } from '@/components/LoginScreen'
 import { SiteNoticeHost, showSiteNotice } from '@/components/auth/SiteNotice'
-import { discardOAuthCallback } from '@/components/auth/oauth'
+import { captureReauthorization, discardOAuthCallback } from '@/components/auth/oauth'
 import { MAIL_TOASTER_ID } from '@/lib/toast'
 import { LinkConfirmHost } from '@/components/LinkConfirm'
+
+captureReauthorization()
 
 const Workspace = lazy(() => import('@/components/Workspace').then(m => ({ default: m.Workspace })))
 const SharedInboxPage = lazy(() => import('@/components/SharedInboxPage').then(m => ({ default: m.SharedInboxPage })))

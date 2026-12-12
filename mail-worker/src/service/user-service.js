@@ -22,6 +22,7 @@ import settingService from './setting-service';
 import starService from './star-service';
 import userContext from '../security/user-context';
 import securityRateLimit from './security-rate-limit-service';
+import { verifyPersonalIdentity } from './personal-identity-service';
 
 // 用户列表也可单独授权给接入程序，查询时就排除密码摘要和盐。
 const { password, salt, ...userListFields } = getTableColumns(user);
@@ -91,16 +92,23 @@ const userService = {
 
 		const { password } = params;
 
-		if (password.length < 6) {
+		if (typeof password !== 'string' || password.length < 6) {
 			throw new BizError(t('pwdMinLength'));
 		}
-		// 首次绑定 Passkey 要验证站长密码，不能仅凭会话先改掉该密码。
+		// 不能仅凭会话改密后再用新密码绑定凭证。站长保留 API 签发所需的独立密码验证。
 		const target = await this.selectByIdIncludeDel(c, userId);
-		if (target && target.email === c.env.admin) {
+		if (!target) throw new BizError(t('notExistUser'));
+		if (target.email === c.env.admin) {
 			await this.verifyOwnerPassword(c, target.userId, params.currentPassword);
+		} else if (userContext.getUserId(c) === target.userId) {
+			await verifyPersonalIdentity(c, target.userId, 'password', {
+				password: params.currentPassword, proof: params.proof, oauth: params.oauth
+			});
 		}
 		const { salt, hash } = await cryptoUtils.hashPassword(password);
-		await orm(c).update(user).set({ password: hash, salt: salt }).where(eq(user.userId, userId)).run();
+		const updated = await orm(c).update(user).set({ password: hash, salt })
+			.where(and(eq(user.userId, target.userId), eq(user.password, target.password))).run();
+		if (!updated.meta.changes) throw new BizError(t('identityRequired'), 409);
 
 		// 个人设置改密：会话列表只留当前 uuid，其它设备下线。管理员改别人密码不走这里。
 		if (userContext.getUserId(c) !== userId) {
@@ -127,6 +135,15 @@ const userService = {
 	async insert(c, params) {
 		const { userId } = await orm(c).insert(user).values({ ...params }).returning().get();
 		return userId;
+	},
+
+	// 密码哈希和注册验证可能耗时。跟关闭密码登录的操作并发时，写入前再原子检查一次。
+	async insertPasswordUser(c, { email, password, salt, type, regKeyId = 0 }) {
+		const row = await c.env.db.prepare(`INSERT INTO user (email, password, salt, type, reg_key_id)
+			SELECT ?, ?, ?, ?, ? FROM setting WHERE password_login = 0 LIMIT 1 RETURNING user_id AS userId`)
+			.bind(email, password, salt, type, regKeyId).first();
+		if (!row) throw new BizError(t('passwordLoginDisabled'), 403);
+		return row.userId;
 	},
 
 	selectByEmailIncludeDel(c, email) {
@@ -403,6 +420,10 @@ const userService = {
 
 		let { email, type, password } = params;
 
+		if ((await settingService.loginPolicy(c)).passwordLogin !== 0) {
+			throw new BizError(t('passwordLoginDisabled'), 403);
+		}
+
 		if (!(await settingService.hasDomain(c, email))) {
 			throw new BizError(t('notEmailDomain'));
 		}
@@ -435,7 +456,7 @@ const userService = {
 
 		const { salt, hash } = await saltHashUtils.hashPassword(password);
 
-		const userId = await userService.insert(c, { email, password: hash, salt, type });
+		const userId = await userService.insertPasswordUser(c, { email, password: hash, salt, type });
 
 		await userService.updateUserInfo(c, userId, true);
 

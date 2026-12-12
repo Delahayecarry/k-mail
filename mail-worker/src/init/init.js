@@ -6,6 +6,7 @@ import cryptoUtils from '../utils/crypto-utils';
 import { isSecureSecret } from '../utils/secret-policy';
 import mailShareService from '../service/mail-share-service';
 import apiKeyService from '../service/api-key-service';
+import userPasskeys from '../service/user-passkey-service';
 import codeBackfillService from '../service/code-backfill-service';
 import translateCacheService from '../service/translate-cache-service';
 import userTelegramService from '../service/user-telegram-service';
@@ -49,6 +50,7 @@ const dbInit = {
 		await this.v4_3DB(c);
 		await this.v4_4DB(c);
 		await apiKeyService.ensure(c);
+		await userPasskeys.ensure(c);
 		await securityRateLimit.ensure(c);
 		// 历史收件补算验证码：部署时先跑一部分，剩下的交给定时任务
 		try {
@@ -535,6 +537,10 @@ const dbInit = {
 						no_recipient INTEGER NOT NULL DEFAULT 1,
 						login_domain INTEGER NOT NULL DEFAULT 0,
 						login_domains TEXT,
+						passkey_login INTEGER NOT NULL DEFAULT 0,
+						passkey_register INTEGER NOT NULL DEFAULT 0,
+						passkey_max INTEGER NOT NULL DEFAULT 10,
+						password_login INTEGER NOT NULL DEFAULT 0,
 						trash_retention_days INTEGER NOT NULL DEFAULT 30,
 						bucket TEXT NOT NULL DEFAULT '',
 						region TEXT NOT NULL DEFAULT '',

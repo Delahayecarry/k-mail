@@ -6,27 +6,12 @@ import constant from '../src/const/constant';
 import kvConst from '../src/const/kv-const';
 import jwtUtils from '../src/utils/jwt-utils';
 import cryptoUtils from '../src/utils/crypto-utils';
-import { authenticator, origin } from './passkey-fixture';
+import { authenticator, localD1, origin } from './passkey-fixture';
 import { API_KEY_SCOPES } from '../../shared/api-key-scopes.mts';
 
 let db, env, sessions, owner, member, primary;
 const password = crypto.randomUUID();
 const createFields = { name: 'Archive', scopes: ['account:query'], days: 7 };
-
-function localD1(db) {
-	const prepare = (sql, args = []) => ({
-		bind: (...values) => prepare(sql, values),
-		first: async () => db.prepare(sql).get(...args) ?? null,
-		all: async () => ({ results: db.prepare(sql).all(...args) }),
-		run: async () => ({ meta: db.prepare(sql).run(...args) }),
-		raw: async () => {
-			const stmt = db.prepare(sql);
-			stmt.setReturnArrays(true);
-			return stmt.all(...args);
-		},
-	});
-	return { prepare, batch: statements => Promise.all(statements.map(s => s.all())) };
-}
 
 async function session(userId, email) {
 	const token = crypto.randomUUID();

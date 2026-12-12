@@ -7,7 +7,6 @@ import {
   Columns2,
   Info,
   Loader2,
-  Lock,
   Megaphone,
   Monitor,
   Moon,
@@ -45,7 +44,8 @@ import { Button, Input, Modal } from '@/components/ui'
 import { PageSkeleton } from './PageBoundary'
 import { TelegramIcon } from './account-settings/TelegramIcon'
 import { MaterialArtwork } from '@/components/AppearancePopover'
-import { Badge, Field, Switch, pick, useConfirm, type AdminPageProps } from './kit'
+import { AccountSecurity } from './account-settings/AccountSecurity'
+import { Badge, Switch, pick, useConfirm, type AdminPageProps } from './kit'
 
 type StudioSection = 'appearance' | 'reading' | 'profile' | 'telegram'
 
@@ -78,7 +78,7 @@ const DICT = {
     secReading: '阅读与布局',
     secReadingDesc: '邮件工作台的侧栏与 HTML 邮件显示方式',
     secProfile: '账户与安全',
-    secProfileDesc: '用户名、登录密码、站点公告与账户注销',
+    secProfileDesc: '用户名、密码、通行密钥、公告与账户注销',
     secTelegram: 'Telegram 推送',
     secTelegramDesc: '绑定 Telegram，新邮件实时推送到你的 Telegram',
     resetBtn: '恢复默认',
@@ -162,15 +162,6 @@ const DICT = {
     cancel: '取消',
     emptyName: '用户名不能为空',
     saved: '保存成功',
-    password: '登录密码',
-    passwordHint: '修改后其他设备上的登录会话将自动失效',
-    changePwd: '修改密码',
-    currentPwd: '当前密码',
-    newPwd: '新密码',
-    confirmPwd: '确认新密码',
-    emptyPwd: '请输入新密码',
-    pwdLength: '密码至少 6 位',
-    pwdMismatch: '两次输入的密码不一致',
     notice: '站点公告',
     noticeHint: '查看管理员发布的最新站点公告',
     viewNotice: '查看公告',
@@ -191,7 +182,7 @@ const DICT = {
     secReading: 'Reading & Layout',
     secReadingDesc: 'Mailbox rail and how HTML emails are displayed',
     secProfile: 'Account & Security',
-    secProfileDesc: 'Username, password, site announcement and account deletion',
+    secProfileDesc: 'Username, password, passkeys, announcements and account deletion',
     secTelegram: 'Telegram Notifications',
     secTelegramDesc: 'Link Telegram to get new emails pushed to you instantly',
     resetBtn: 'Reset',
@@ -269,15 +260,6 @@ const DICT = {
     cancel: 'Cancel',
     emptyName: 'Username cannot be empty',
     saved: 'Saved',
-    password: 'Password',
-    passwordHint: 'Other signed-in devices will be logged out after changing password',
-    changePwd: 'Change Password',
-    currentPwd: 'Current password',
-    newPwd: 'New password',
-    confirmPwd: 'Confirm new password',
-    emptyPwd: 'Please enter a new password',
-    pwdLength: 'Password must be at least 6 characters',
-    pwdMismatch: 'Passwords do not match',
     notice: 'Site Announcement',
     noticeHint: 'View the announcement published by the site administrator',
     viewNotice: 'View',
@@ -337,10 +319,6 @@ export default function AccountSettingsPage({
   const [nameDraft, setNameDraft] = useState(user.name)
   const [savingName, setSavingName] = useState(false)
 
-  const [pwdOpen, setPwdOpen] = useState(false)
-  const [pwd, setPwd] = useState('')
-  const [pwd2, setPwd2] = useState('')
-  const [savingPwd, setSavingPwd] = useState(false)
   const [noticeOpen, setNoticeOpen] = useState(false)
 
   const noticeHtml = useMemo(
@@ -369,25 +347,6 @@ export default function AccountSettingsPage({
       toast.error(err?.message || 'Failed')
     } finally {
       setSavingName(false)
-    }
-  }
-
-  async function savePassword(currentPassword?: string) {
-    if (savingPwd) return
-    if (!pwd) return void toast.error(tt('emptyPwd'))
-    if (pwd.length < 6) return void toast.error(tt('pwdLength'))
-    if (pwd !== pwd2) return void toast.error(tt('pwdMismatch'))
-    setSavingPwd(true)
-    try {
-      await http.put('/my/resetPassword', { password: pwd, currentPassword })
-      toast.success(tt('saved'))
-      setPwdOpen(false)
-      setPwd('')
-      setPwd2('')
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed')
-    } finally {
-      setSavingPwd(false)
     }
   }
 
@@ -476,7 +435,7 @@ export default function AccountSettingsPage({
       icon: UserCog,
       squircleClass: 'bg-gradient-to-b from-[#34D399] to-[#059669]',
       keywords:
-        'account profile username email password role announcement delete 账户 个人资料 用户名 密码 角色 公告 注销',
+        'account profile username email password passkey webauthn role announcement delete 账户 个人资料 用户名 密码 角色 公告 注销 通行密钥 指纹',
     },
     ...(canTelegram
       ? [
@@ -1098,16 +1057,7 @@ export default function AccountSettingsPage({
                       </div>
                     )}
 
-                    <div className="rc-row">
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-fg">{tt('password')}</div>
-                        <p className="mt-0.5 text-[12px] text-fg-3">{tt('passwordHint')}</p>
-                      </div>
-                      <Button variant="secondary" size="sm" onClick={() => setPwdOpen(true)}>
-                        <Lock className="h-3.5 w-3.5" />
-                        {tt('changePwd')}
-                      </Button>
-                    </div>
+                    <AccountSecurity lang={lang} config={config} user={user} hasPerm={hasPerm} />
                   </div>
                 </div>
 
@@ -1180,56 +1130,6 @@ export default function AccountSettingsPage({
           </div>
         </div>
       </div>
-
-      <Modal
-        open={pwdOpen}
-        onOpenChange={setPwdOpen}
-        title={tt('changePwd')}
-        description={tt('passwordHint')}
-        icon={<Lock className="h-5 w-5" />}
-        maxWidth="max-w-sm"
-      >
-        <form
-          className="space-y-4"
-          onSubmit={(e) => {
-            e.preventDefault()
-            const current = new FormData(e.currentTarget).get('currentPassword')
-            void savePassword(typeof current === 'string' ? current : undefined)
-          }}
-        >
-          {hasPerm('*') && (
-            <Field label={tt('currentPwd')}>
-              <Input name="currentPassword" type="password" required autoComplete="current-password" autoFocus />
-            </Field>
-          )}
-          <Field label={tt('newPwd')}>
-            <Input
-              type="password"
-              value={pwd}
-              onChange={(e) => setPwd(e.target.value)}
-              autoComplete="new-password"
-              autoFocus={!hasPerm('*')}
-            />
-          </Field>
-          <Field label={tt('confirmPwd')}>
-            <Input
-              type="password"
-              value={pwd2}
-              onChange={(e) => setPwd2(e.target.value)}
-              autoComplete="new-password"
-            />
-          </Field>
-          <div className="flex justify-end gap-2 pt-1">
-            <Button variant="ghost" onClick={() => setPwdOpen(false)}>
-              {tt('cancel')}
-            </Button>
-            <Button type="submit" variant="primary" disabled={savingPwd}>
-              {savingPwd && <Loader2 className="h-4 w-4 animate-spin" />}
-              {tt('save')}
-            </Button>
-          </div>
-        </form>
-      </Modal>
 
       <Modal
         open={noticeOpen}

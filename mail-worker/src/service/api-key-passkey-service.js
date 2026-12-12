@@ -2,19 +2,16 @@ import {
 	generateAuthenticationOptions, generateRegistrationOptions,
 	verifyAuthenticationResponse, verifyRegistrationResponse,
 } from '@simplewebauthn/server';
-import { decodeClientDataJSON, isoBase64URL, toHash } from '@simplewebauthn/server/helpers';
+import { isoBase64URL, toHash } from '@simplewebauthn/server/helpers';
 import constant from '../const/constant';
 import BizError from '../error/biz-error';
 import { t } from '../i18n/i18n';
-import { allowedApiOrigin } from '../security/response-headers';
+import {
+	TTL, ALGORITHMS, deviceName, relyingParty, verifyResponse, wrongOrigin,
+	invalidPasskey as invalid, passkeyChanged as changed,
+} from '../utils/passkey-utils';
 import securityRateLimit from './security-rate-limit-service';
 import userService from './user-service';
-
-const TTL = 120_000;
-const ALGORITHMS = [-7, -257]; // ES256 / RS256
-const invalid = () => new BizError(t('passkeyInvalid'), 403);
-const wrongOrigin = () => new BizError(t('passkeyOrigin'), 403);
-const changed = () => new BizError(t('passkeyChanged'), 409);
 
 export const passkeySchema = [
 	`CREATE TABLE IF NOT EXISTS api_key_passkey (
@@ -36,23 +33,6 @@ export const passkeySchema = [
 		DELETE FROM api_key_passkey WHERE user_id = OLD.user_id;
 	END`,
 ];
-
-// 仅接受本站或管理员在 CORS 配置里明确允许的前端。首次绑定后，所有凭证固定在同一来源。
-function relyingParty(c) {
-	const origin = c.req.header('Origin');
-	if (!allowedApiOrigin(origin, c.req.url, c.env.cors_allowed_origins)) throw wrongOrigin();
-	const url = new URL(origin);
-	if (url.origin !== origin || !(url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === 'localhost'))) {
-		throw wrongOrigin();
-	}
-	return { origin, rpID: url.hostname };
-}
-
-function deviceName(input) {
-	const name = typeof input?.name === 'string' ? input.name.trim() : '';
-	if (!name || name.length > 40) throw new BizError(t('passkeyName'), 400);
-	return name;
-}
 
 // 验证签名和实际执行操作分别用同一组参数计算绑定值。注册和认证使用不同的用途。
 function intent(action, input) {
@@ -92,19 +72,6 @@ async function consume(c, userId, origin, operation, proof) {
 		.bind(proof.challenge, userId, hash, Date.now()).first();
 	if (!row) throw invalid();
 	return row;
-}
-
-async function verifyResponse(verify, options) {
-	try {
-		const client = decodeClientDataJSON(options.response.response.clientDataJSON);
-		if (client.crossOrigin || client.topOrigin) throw invalid();
-		const result = await verify({ ...options, requireUserVerification: true });
-		if (!result.verified) throw invalid();
-		return result;
-	} catch {
-		// 验证库的异常可能包含客户端数据或挑战值，不写日志也不原样返回。
-		throw invalid();
-	}
 }
 
 async function list(c, userId) {

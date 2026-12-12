@@ -30,6 +30,10 @@ export interface SettingData {
   regVerifyCount: number
   loginVerify: number
   loginVerifyCount: number
+  passkeyLogin: number
+  passkeyRegister: number
+  passkeyMax: number
+  passwordLogin: number
   addVerifyCount: number
   send: number
   r2Domain?: string | null

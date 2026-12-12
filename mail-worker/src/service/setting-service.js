@@ -1,4 +1,5 @@
 import KvConst from '../const/kv-const';
+import { and, sql } from 'drizzle-orm';
 import setting from '../entity/setting';
 import orm from '../entity/orm';
 import {settingConst, verifyRecordType} from '../const/entity-const';
@@ -15,10 +16,15 @@ import translateCacheService, { normalizeCacheDays } from './translate-cache-ser
 import mailDomainStore from '../utils/mail-domain-store';
 import subWorkerStore from '../utils/sub-worker-store';
 import { hasSendflareToken, listSendflareTokens, setSendflareTokens } from './sendflare-token-service';
+import userPasskeys from './user-passkey-service';
+import { relyingParty } from '../utils/passkey-utils';
 
 const normalizeDomain = domain => String(domain || '').trim().replace(/^@/, '').toLowerCase();
 
 const validTrashRetentionDays = days => Number.isSafeInteger(days) && days >= 1 && days <= 3650;
+const loginSwitches = ['passkeyLogin', 'passkeyRegister', 'passwordLogin'];
+const validPasskeyMax = value => Number.isSafeInteger(value) && value >= 1 && value <= 20;
+const providers = ['google', 'github', 'linuxdo'];
 
 // 旧站在刷新设置缓存或首次保存新字段时自动补列，访客访问不需要查询表结构。
 const settingColumnsReady = new WeakSet();
@@ -29,6 +35,10 @@ export async function ensureSettingColumns(db) {
 	const columns = await readColumns();
 	for (const [name, definition] of [
 		['login_domains', 'TEXT'],
+		['passkey_login', 'INTEGER NOT NULL DEFAULT 0'],
+		['passkey_register', 'INTEGER NOT NULL DEFAULT 0'],
+		['passkey_max', 'INTEGER NOT NULL DEFAULT 10'],
+		['password_login', 'INTEGER NOT NULL DEFAULT 0'],
 		['trash_retention_days', 'INTEGER NOT NULL DEFAULT 30']
 	]) {
 		if (columns.has(name)) continue;
@@ -40,6 +50,69 @@ export async function ensureSettingColumns(db) {
 		}
 	}
 	settingColumnsReady.add(db);
+}
+
+function withLoginDefaults(row) {
+	for (const key of loginSwitches) row[key] ??= 0;
+	if (!validPasskeyMax(row.passkeyMax)) row.passkeyMax = 10;
+	return row;
+}
+
+// 在 UPDATE 内检查最新设置、账号和凭证，避免多个管理员并发关闭所有登录方式。
+async function loginChecks(c, params) {
+	const has = key => Object.hasOwn(params, key);
+	const changingOAuth = providers.some(p => ['Switch', 'ClientId', 'ClientSecret'].some(s => has(p + s)));
+	if (!changingOAuth && !loginSwitches.some(has) && !has('passkeyMax')) return [];
+	if (loginSwitches.some(key => has(key) && ![0, 1].includes(params[key])) ||
+		(has('passkeyMax') && !validPasskeyMax(params.passkeyMax))) {
+		throw new BizError(t('settingsPasskeyInvalid'), 400);
+	}
+
+	const checks = [];
+	if (has('passwordLogin')) {
+		const owner = c.get?.('user');
+		if (!c.env.admin || owner?.email !== c.env.admin || c.get('apiKeyScopes')) throw new BizError(t('unauthorized'), 403);
+		checks.push([sql`EXISTS (SELECT 1 FROM user WHERE user_id = ${owner.userId}
+			AND email COLLATE BINARY = ${c.env.admin} AND status = 0 AND is_del = 0)`, 'unauthorized']);
+	}
+	await ensureSettingColumns(c.env.db);
+	if (params.passwordLogin === 0) return checks;
+
+	const next = key => has(key) ? params[key] : setting[key];
+	if (params.passwordLogin === 1 || params.passkeyLogin === 1 || params.passkeyRegister === 1) {
+		checks.push([sql`(${next('passwordLogin')} = 0
+			OR (${next('passkeyLogin')} = 0 AND ${next('passkeyRegister')} = 0))`, 'settingsPasskeyRequired']);
+	}
+	if (params.passwordLogin !== 1 && !changingOAuth) return checks;
+
+	await userPasskeys.ensure(c);
+	if (params.passwordLogin === 1) {
+		const { origin } = relyingParty(c);
+		checks.push([sql`EXISTS (SELECT 1 FROM user_passkey WHERE user_id = ${c.get('user').userId}
+			AND origin = ${origin} AND last_login_at IS NOT NULL)`, 'settingsPasskeyOwner']);
+	}
+	// 停用第三方提供商时也要检查，以免已关闭密码登录的站点丢失用户的唯一入口。
+	const activeProviders = providers.map(p => sql`(platform = ${p} AND ${next(p + 'Switch')} = 0
+		AND length(trim(${next(p + 'ClientId')})) > 0 AND length(trim(${next(p + 'ClientSecret')})) > 0)`);
+	checks.push([sql`(${next('passwordLogin')} = 0 OR NOT EXISTS (
+		SELECT 1 FROM user u WHERE u.is_del = 0 AND u.status = 0
+		AND NOT EXISTS (SELECT 1 FROM user_passkey p WHERE p.user_id = u.user_id)
+		AND u.user_id NOT IN (SELECT user_id FROM oauth WHERE user_id > 0 AND length(oauth_user_id) > 0
+			AND (${sql.join(activeProviders, sql` OR `)}))))`, 'settingsPasskeyUnbound']);
+	return checks;
+}
+
+async function saveSettings(c, params, checks) {
+	const db = orm(c);
+	const update = db.update(setting).set(params);
+	if (!checks.length) return update.run();
+	const saved = await update.where(and(...checks.map(([condition]) => condition)))
+		.returning({ passwordLogin: setting.passwordLogin }).get();
+	if (saved) return;
+	// 写入被拒后再定位原因，成功保存无需额外读取。
+	const reasons = checks.map(([condition, reason]) => sql`WHEN NOT ${condition} THEN ${reason}`);
+	const row = await db.select({ reason: sql`CASE ${sql.join(reasons, sql` `)} END` }).from(setting).get();
+	throw new BizError(t(row?.reason || 'settingsPasskeyRequired'), row?.reason === 'unauthorized' ? 403 : 409);
 }
 
 // null 跟随全部域名，明确选择的列表按保存顺序展示，首个有效项为默认域名。
@@ -91,9 +164,19 @@ function mergeDomains(c, setting) {
 
 const settingService = {
 
+	// 登录和凭证管理使用 D1 的当前策略，不依赖可能尚未刷新的 KV 副本。
+	async loginPolicy(c) {
+		await ensureSettingColumns(c.env.db);
+		const row = await c.env.db.prepare(`SELECT passkey_login AS passkeyLogin, passkey_register AS passkeyRegister,
+			passkey_max AS passkeyMax, password_login AS passwordLogin FROM setting LIMIT 1`).first();
+		if (!row) throw new BizError('数据库未初始化 Database not initialized.');
+		return withLoginDefaults(row);
+	},
+
 	async refresh(c) {
 		await ensureSettingColumns(c.env.db);
 		const settingRow = await orm(c).select().from(setting).get();
+		withLoginDefaults(settingRow);
 		settingRow.resendTokens = JSON.parse(settingRow.resendTokens);
 		settingRow.translateProviders = parseProviders(settingRow.translateProviders);
 		settingRow.r2Domain = '';
@@ -110,7 +193,7 @@ const settingService = {
 	async query(c) {
 
 		if (c.get?.('setting')) {
-			return c.get('setting')
+			return withLoginDefaults(c.get('setting'));
 		}
 
 		const setting = await c.env.kv.get(KvConst.SETTING, { type: 'json' });
@@ -126,6 +209,7 @@ const settingService = {
 		setting.envDomains = envDomains;
 		setting.domainList = domains.map(item => '@' + item);
 		setting.loginDomains ??= null;
+		withLoginDefaults(setting);
 		if (!validTrashRetentionDays(setting.trashRetentionDays)) setting.trashRetentionDays = 30;
 
 		let projectLink = c.env.project_link;
@@ -242,6 +326,7 @@ const settingService = {
 			await orm(c).update(setting).set({ loginDomains }).run();
 			return this.refresh(c);
 		}
+		const checks = await loginChecks(c, params);
 		if (Object.hasOwn(params, 'trashRetentionDays')) {
 			if (!validTrashRetentionDays(params.trashRetentionDays)) throw new BizError(t('invalidTrashRetentionDays'), 400);
 			await ensureSettingColumns(c.env.db);
@@ -250,11 +335,15 @@ const settingService = {
 				return this.refresh(c);
 			}
 		}
-		const settingData = await this.query(c);
-		let resendTokens = { ...settingData.resendTokens, ...params.resendTokens };
-		Object.keys(resendTokens).forEach(domain => {
-			if (!resendTokens[domain]) delete resendTokens[domain];
-		});
+		// 切换登录策略等操作不应把旧 KV 缓存里的发信凭据重新写回数据库。
+		if (Object.hasOwn(params, 'resendTokens')) {
+			const settingData = await this.query(c);
+			const resendTokens = { ...settingData.resendTokens, ...params.resendTokens };
+			for (const domain of Object.keys(resendTokens)) {
+				if (!resendTokens[domain]) delete resendTokens[domain];
+			}
+			params.resendTokens = JSON.stringify(resendTokens);
+		}
 
 		if (Array.isArray(params.emailPrefixFilter)) {
 			params.emailPrefixFilter = params.emailPrefixFilter + '';
@@ -263,8 +352,6 @@ const settingService = {
 		if (params.webhookUrl !== undefined) {
 			params.webhookUrl = domainUtils.toOssDomain(params.webhookUrl) || '';
 		}
-
-		params.resendTokens = JSON.stringify(resendTokens);
 
 		if (params.autoRefresh !== undefined) {
 			params.autoRefresh = Number(params.autoRefresh) === 1 ? 1 : 2;
@@ -286,7 +373,7 @@ const settingService = {
 			params.translateCacheDays = normalizeCacheDays(params.translateCacheDays);
 		}
 
-		await orm(c).update(setting).set({ ...params }).run();
+		await saveSettings(c, params, checks);
 		await this.refresh(c);
 
 		// 缩短缓存天数后立即清掉已超期的缓存
@@ -365,6 +452,10 @@ const settingService = {
 			addEmailVerify: settingRow.addEmailVerify,
 			registerVerify: settingRow.registerVerify,
 			loginVerify: settingRow.loginVerify,
+			passkeyLogin: settingRow.passkeyLogin,
+			passkeyRegister: settingRow.passkeyRegister,
+			passkeyMax: settingRow.passkeyMax,
+			passwordLogin: settingRow.passwordLogin,
 			send: settingRow.send,
 			r2Domain: settingRow.r2Domain,
 			siteKey: settingRow.siteKey,

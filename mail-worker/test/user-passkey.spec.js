@@ -1,0 +1,236 @@
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { dbInit } from '../src/init/init';
+import cryptoUtils from '../src/utils/crypto-utils';
+import keys from '../src/service/user-passkey-service';
+import apiKeys from '../src/service/api-key-passkey-service';
+import apiKeyService from '../src/service/api-key-service';
+import { authenticator, localD1, origin } from './passkey-fixture';
+
+const password = crypto.randomUUID();
+const member = 2;
+const emails = ['', 'owner@example.com', 'member@example.com'];
+let db, env, c, guest;
+
+function context(userId, session = crypto.randomUUID(), site = origin) {
+	const headers = new Headers({ Origin: site, 'CF-Connecting-IP': '192.0.2.1' });
+	if (userId) headers.set('Authorization', session);
+	return {
+		env,
+		req: { url: origin + '/api/', header: header => headers.get(header) },
+		get: name => name === 'user' && userId ? { userId, email: emails[userId] } : undefined,
+	};
+}
+
+beforeEach(async () => {
+	db = new DatabaseSync(':memory:');
+	env = { db: localD1(db), admin: emails[1] };
+	c = context(member);
+	guest = context(null);
+	await dbInit.intDB(c);
+	await dbInit.v2_4DB(c);
+	db.exec(`ALTER TABLE setting ADD COLUMN github_switch INTEGER DEFAULT 0;
+		ALTER TABLE setting ADD COLUMN google_switch INTEGER DEFAULT 1;
+		ALTER TABLE setting ADD COLUMN linuxdo_switch INTEGER DEFAULT 0;`);
+	const salt = cryptoUtils.generateSalt();
+	const hash = await cryptoUtils.genHashPassword(password, salt);
+	for (const email of emails.slice(1)) {
+		db.prepare('INSERT INTO user (email,password,salt) VALUES (?,?,?)').run(email, hash, salt);
+	}
+});
+
+afterEach(() => db.close());
+
+async function add(name = 'Phone', ctx = c, auth = { password }, device = authenticator()) {
+	const userId = ctx.get('user').userId;
+	const options = await keys.registerOptions(ctx, userId, { name, ...auth });
+	const proof = device.register(options);
+	const result = await keys.register(ctx, userId, { name, proof });
+	const { passkeyId } = result.list.find(key => key.name === name);
+	return { passkeyId, device, result, options };
+}
+
+async function signIn(device, args, ctx = guest) {
+	const options = await keys.loginOptions(ctx);
+	return keys.login(ctx, { proof: device.assert(options, args) });
+}
+
+it('首次绑定需要重新验证身份，返回个人设备摘要和本人启用的第三方渠道', async () => {
+	db.exec(`INSERT INTO oauth (user_id,oauth_user_id,platform) VALUES
+		(1,'a','linuxdo'),(2,'b','github'),(2,'c','google'),(2,'','linuxdo')`);
+	await expect(keys.registerOptions(c, member, { name: 'First', password: 'incorrect' })).rejects.toMatchObject({ code: 403 });
+	await expect(keys.registerOptions(c, member, { name: ' ', password })).rejects.toMatchObject({ code: 400 });
+	const { device, options, result, passkeyId } = await add();
+	expect(options.user.name).toBe(emails[member]);
+	expect(options.authenticatorSelection).toMatchObject({ residentKey: 'required', userVerification: 'required' });
+	expect(result.providers).toEqual(['github']);
+	expect(result.list).toEqual([{ passkeyId, name: 'Phone', origin, createdAt: expect.any(Number), lastUsedAt: null }]);
+	expect((await keys.list(context(1), 1)).list).toEqual([]);
+	await expect(keys.list(c, 1)).rejects.toMatchObject({ code: 403 });
+	const login = await keys.loginOptions(guest);
+	expect(login.allowCredentials).toBeUndefined();
+	expect(login.userVerification).toBe('required');
+	expect(JSON.stringify(login)).not.toContain(emails[member]);
+	expect(await keys.login(guest, { userId: 1, proof: device.assert(login) })).toBe(member);
+	expect((await keys.list(c, member)).list[0].lastUsedAt).toBeGreaterThan(0);
+});
+
+it('个人与站长签发使用不同用户标识和挑战，同一凭证不能跨两种用途注册', async () => {
+	const owner = context(1);
+	const name = 'API key';
+	const personal = await add('Login', owner);
+	const adminOptions = () => apiKeys.registerOptions(owner, 1, { name, password });
+	const options = await adminOptions();
+	expect(options.user.id).not.toBe(personal.options.user.id);
+	expect(options.user.name).not.toBe(personal.options.user.name);
+	expect(options.user.displayName).not.toBe(personal.options.user.displayName);
+	const personalAsAdmin = personal.device.register(options);
+	await expect(apiKeys.register(owner, 1, { name, proof: personalAsAdmin })).rejects.toMatchObject({ code: 409 });
+	const apiDevice = authenticator();
+	await apiKeys.register(owner, 1, { name, proof: apiDevice.register(await adminOptions()) });
+	await expect(signIn(apiDevice)).rejects.toMatchObject({ code: 403 });
+	await expect(add('Other', owner, { password }, apiDevice)).rejects.toMatchObject({ code: 409 });
+	const challenge = await apiKeys.options(owner, 1, { action: 'add', name });
+	await expect(keys.login(guest, { proof: personal.device.assert(challenge) })).rejects.toMatchObject({ code: 403 });
+	await expect(apiKeys.verify(owner, 1, 'add', { name, proof: personal.device.assert(challenge) })).rejects.toMatchObject({ code: 403 });
+});
+
+it('站长仍能用签发专用通行密钥创建令牌，个人登录凭证不能授权签发', async () => {
+	const owner = context(1);
+	const { device } = await add('Site login', owner);
+	const name = 'API only';
+	const apiDevice = authenticator();
+	const options = await apiKeys.registerOptions(owner, 1, { name, password });
+	await apiKeys.register(owner, 1, { name, proof: apiDevice.register(options) });
+	const fields = { name: 'Archive', scopes: ['account:query'], days: 7 };
+	const issue = async auth => apiKeyService.create(owner, {
+		...fields, proof: auth.assert(await apiKeys.options(owner, 1, { ...fields, action: 'create' })),
+	});
+	expect(await signIn(device)).toBe(1);
+	await expect(issue(device)).rejects.toMatchObject({ code: 403 });
+	db.exec('UPDATE setting SET passkey_register = 1, passkey_login = 1');
+	expect((await issue(apiDevice)).token).toMatch(/^km_[a-f0-9]{64}$/);
+	expect(await apiKeyService.list(owner)).toHaveLength(1);
+});
+
+it('绑定请求不可跨会话、操作、站点使用，移除和重命名按本人隔离', async () => {
+	const options = await keys.registerOptions(c, member, { name: 'New', password });
+	const input = { name: 'New', proof: authenticator().register(options) };
+	await expect(keys.register(context(member), member, input)).rejects.toMatchObject({ code: 403 });
+	await expect(keys.register(c, member, { ...input, name: 'Different' })).rejects.toMatchObject({ code: 403 });
+	const alt = 'https://other.example.com';
+	env.cors_allowed_origins = alt;
+	await expect(keys.register(context(member, c.req.header('Authorization'), alt), member, input)).rejects.toMatchObject({ code: 403 });
+	const { list: [row] } = await keys.register(c, member, input);
+	const data = { passkeyId: row.passkeyId, name: 'Laptop', password };
+	await expect(keys.registerOptions(context(member, undefined, alt), member, { name: 'Other', password }))
+		.rejects.toMatchObject({ code: 403 });
+	await expect(keys.rename(context(1), 1, data)).rejects.toMatchObject({ code: 409 });
+	await expect(keys.remove(context(1), 1, data)).rejects.toMatchObject({ code: 409 });
+	expect((await keys.rename(c, member, data)).list[0].name).toBe('Laptop');
+	expect((await keys.remove(c, member, data)).list).toEqual([]);
+});
+
+it('无账号登录严格校验用户标识、用户验证、签名、站点、计数器与挑战有效期', async () => {
+	const { device } = await add();
+	for (const args of [{ flags: 1 }, { flags: 4 }, { site: 'https://example.org' }, { rpID: 'example.org' }]) {
+		await expect(signIn(device, args)).rejects.toMatchObject({ code: 403 });
+	}
+	for (const handle of [undefined, 'wrong']) {
+		const proof = device.assert(await keys.loginOptions(guest));
+		proof.response.response.userHandle = handle;
+		await expect(keys.login(guest, { proof })).rejects.toMatchObject({ code: 403 });
+	}
+	const invalid = device.assert(await keys.loginOptions(guest));
+	invalid.response.response.signature = device.assert(await keys.loginOptions(guest)).response.response.signature;
+	await expect(keys.login(guest, { proof: invalid })).rejects.toMatchObject({ code: 403 });
+	const proof = device.assert(await keys.loginOptions(guest));
+	db.exec('UPDATE user_passkey_challenge SET expires_at = 0');
+	await expect(keys.login(guest, { proof })).rejects.toMatchObject({ code: 403 });
+	expect(await signIn(device, { counter: 7 })).toBe(member);
+	await expect(signIn(device, { counter: 6 })).rejects.toMatchObject({ code: 403 });
+	await expect(keys.loginOptions(context(null, undefined, 'http://mail.example.com'))).rejects.toMatchObject({ code: 403 });
+});
+
+it('相同的零计数器签名并发提交只可登录一次，后台验证不能冒充登录', async () => {
+	const { device } = await add();
+	const proof = device.assert(await keys.loginOptions(guest));
+	const submissions = await Promise.allSettled([keys.login(guest, { proof }), keys.login(guest, { proof })]);
+	expect(submissions.filter(row => row.status === 'fulfilled')).toHaveLength(1);
+	const manage = device.assert(await keys.options(c, member, { action: 'password' }));
+	await expect(keys.login(guest, { proof: manage })).rejects.toMatchObject({ code: 403 });
+	await expect(keys.verify(c, member, 'password', { proof })).rejects.toMatchObject({ code: 403 });
+});
+
+it('登录、绑定和数量上限独立控制，关闭或调整时拒绝在途请求', async () => {
+	const first = await add();
+	const second = await keys.registerOptions(c, member, { name: 'Second', password });
+	const pending = first.device.assert(await keys.loginOptions(guest));
+	db.exec('UPDATE setting SET passkey_login = 1, passkey_register = 1');
+	await expect(keys.login(guest, { proof: pending })).rejects.toMatchObject({ code: 403 });
+	await expect(keys.loginOptions(guest)).rejects.toMatchObject({ code: 403 });
+	await expect(keys.registerOptions(c, member, { name: 'Another', password })).rejects.toMatchObject({ code: 403 });
+	await expect(keys.register(c, member, { name: 'Second', proof: authenticator().register(second) }))
+		.rejects.toMatchObject({ code: 403 });
+	db.exec('UPDATE setting SET passkey_register = 0, passkey_login = 0');
+	await expect(keys.login(guest, { proof: pending })).rejects.toMatchObject({ code: 403 });
+	const third = await keys.registerOptions(c, member, { name: 'Third', password });
+	db.exec('UPDATE setting SET passkey_max = 1');
+	await expect(keys.register(c, member, { name: 'Third', proof: authenticator().register(third) }))
+		.rejects.toMatchObject({ code: 409 });
+	await expect(add('Backup')).rejects.toMatchObject({ code: 409 });
+	expect((await keys.list(c, member)).list).toHaveLength(1);
+});
+
+it('同一用户仅采用一个随机标识，首绑竞争和同时移除最后一把时由 D1 原子阻止', async () => {
+	const stale = await keys.registerOptions(c, member, { name: 'Old', password });
+	const first = await add();
+	await expect(keys.register(c, member, { name: 'Old', proof: authenticator().register(stale) }))
+		.rejects.toMatchObject({ code: 409 });
+	const name = 'Second';
+	const proof = first.device.assert(await keys.options(c, member, { action: 'add', name }));
+	const second = await add(name, c, { proof });
+	expect(second.options.user.id).toBe(first.options.user.id);
+	expect(second.options.excludeCredentials).toHaveLength(1);
+	db.exec('UPDATE setting SET password_login = 1');
+	const results = await Promise.allSettled([first, second].map(({ passkeyId }) =>
+		keys.remove(c, member, { password, passkeyId })));
+	expect(results.filter(row => row.status === 'fulfilled')).toHaveLength(1);
+	expect((await keys.list(c, member)).list).toHaveLength(1);
+});
+
+it('个人验证凭证不能授权自己被移除，站长关闭密码登录后保留已实际登录过的通行密钥', async () => {
+	const ctx = context(1);
+	const first = await add('First', ctx);
+	const second = await add('Second', ctx);
+	const remove = { action: 'remove', passkeyId: first.passkeyId };
+	const challenge = await keys.options(ctx, 1, remove);
+	expect(challenge.allowCredentials.map(item => item.id)).toEqual([second.device.assert(challenge).response.id]);
+	await expect(keys.remove(ctx, 1, { ...remove, proof: first.device.assert(challenge) })).rejects.toMatchObject({ code: 403 });
+	expect(await signIn(first.device)).toBe(1);
+	db.exec('UPDATE setting SET password_login = 1');
+	const approved = async () => second.device.assert(await keys.options(ctx, 1, remove));
+	await expect(keys.remove(ctx, 1, { ...remove, proof: await approved() })).rejects.toMatchObject({ code: 409 });
+	expect(await signIn(second.device)).toBe(1);
+	expect((await keys.remove(ctx, 1, { ...remove, proof: await approved() })).list).toMatchObject([{ name: 'Second' }]);
+});
+
+it('禁用、软删和彻底删除的用户不能登录或管理，密码变更清除待验证请求', async () => {
+	const { device } = await add();
+	const checkpoint = device.assert(await keys.options(c, member, { action: 'password' }));
+	db.exec("UPDATE user SET password = 'changed' WHERE user_id = 2");
+	await expect(keys.verify(c, member, 'password', { proof: checkpoint })).rejects.toMatchObject({ code: 403 });
+	for (const change of ['status=1', 'status=0,is_del=1']) {
+		db.exec('UPDATE user SET ' + change + ' WHERE user_id = 2');
+		await expect(signIn(device)).rejects.toMatchObject({ code: 403 });
+		await expect(keys.list(c, member)).rejects.toMatchObject({ code: 403 });
+	}
+	db.exec('DELETE FROM user WHERE user_id = 2');
+	expect(db.prepare('SELECT * FROM user_passkey').all()).toEqual([]);
+});
+
+it('匿名挑战按 IP 限速，来自未允许的前端不会获准登录', async () => {
+	await expect(keys.loginOptions(context(null, undefined, 'https://other.example.org'))).rejects.toMatchObject({ code: 403 });
+	for (let i = 0; i < 60; i++) await keys.loginOptions(guest);
+	await expect(keys.loginOptions(guest)).rejects.toMatchObject({ code: 429 });
+});
