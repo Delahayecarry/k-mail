@@ -141,7 +141,7 @@ async function allowLogin(c, step) {
 	await ensure(c);
 }
 
-// 只有支持补充验证的客户端才请求 preferred。旧客户端及补充验证继续使用原来的强验证挑战。
+// 站长和普通账号使用相同的登录策略。验证级别绑定到挑战，旧客户端未指定时仍要求强验证。
 function loginIntent(input) {
 	return input?.userVerification === 'preferred' ? ['login', 'preferred'] : ['login'];
 }
@@ -169,9 +169,9 @@ async function assertion(c, userId, operation, proof) {
 	const { origin, rpID } = relyingParty(c);
 	const { challenge, approvedBy } = await consume(c, userId, origin, operation, proof);
 	const { response } = proof;
-	if (typeof response.id !== 'string') throw invalid();
+	// 旧版本发出的定向补验挑战不能用于无账号登录。
+	if (typeof response.id !== 'string' || approvedBy != null) throw invalid();
 	const login = userId === null;
-	const retry = login && approvedBy != null;
 	const legacy = operation[0] === 'migrate';
 	if (!login) {
 		const allowed = await approvers(c, userId, origin, operation);
@@ -182,22 +182,15 @@ async function assertion(c, userId, operation, proof) {
 		p.public_key AS publicKey, p.counter, p.user_handle AS userHandle, u.email FROM ${table} p
 		JOIN user u ON u.user_id = p.user_id WHERE p.credential_id = ? AND p.origin = ?
 		AND u.status = 0 AND u.is_del = 0`).bind(response.id, origin).first();
-	if (!row || (!login && row.userId !== userId) || (retry && row.passkeyId !== approvedBy)) throw invalid();
-	// 仅在已限定凭证的补充验证及管理操作中允许设备省略 userHandle。
+	if (!row || (!login && row.userId !== userId)) throw invalid();
+	// 无账号登录必须返回 userHandle，只有已限定凭证的管理操作允许省略。
 	const handle = response.response.userHandle;
-	if (((login && !retry) || handle != null) && handle !== row.userHandle) throw invalid();
+	if ((login || handle != null) && handle !== row.userHandle) throw invalid();
 	const { authenticationInfo } = await verifyResponse(verifyAuthenticationResponse, {
 		response, expectedChallenge: challenge, expectedOrigin: origin, expectedRPID: rpID,
 		credential: { id: response.id, counter: row.counter, publicKey: isoBase64URL.toBuffer(row.publicKey) },
-		requireUserVerification: !login || retry || operation[1] !== 'preferred',
+		requireUserVerification: !login || operation[1] !== 'preferred',
 	});
-	// 先验签再判断当前站长，旧登录凭证也适用。未完成 UV 时不记录成功登录、不签发会话。
-	if (login && row.email === c.env.admin && !authenticationInfo.userVerified) {
-		const options = await generateAuthenticationOptions({
-			rpID, timeout: TTL, userVerification: 'required', allowCredentials: [{ id: response.id }],
-		});
-		return { retryOptions: await remember(c, null, origin, ['login'], options, row.passkeyId) };
-	}
 	const now = Date.now();
 	if (legacy) {
 		// 在同一条写入中验证旧凭证仍有效并移交注册信息，保留认证器内原有的用户标识。
@@ -211,22 +204,21 @@ async function assertion(c, userId, operation, proof) {
 		if (!moved) throw changed();
 		return row;
 	}
-	// last_login_at 用于确认站长关闭密码后仍能登录，普通账号日后也可能成为站长。
-	const verifiedLogin = login && authenticationInfo.userVerified;
+	// 关闭密码登录前检查凭证是否实际登录过，敏感操作的验证不计为登录。
 	const updated = await c.env.db.prepare(`UPDATE user_passkey SET counter = ?, last_used_at = ?,
 		last_login_at = coalesce(?, last_login_at)
 		WHERE passkey_id = ? AND user_id = ? AND counter = ?
 		AND EXISTS (SELECT 1 FROM user WHERE user_id = user_passkey.user_id AND email COLLATE BINARY = ? AND status = 0 AND is_del = 0)
 		AND (? = 0 OR EXISTS (SELECT 1 FROM setting WHERE passkey_login = 0)) RETURNING passkey_id`)
-		.bind(authenticationInfo.newCounter, now, verifiedLogin ? now : null, row.passkeyId, row.userId, row.counter, row.email, Number(login)).first();
+		.bind(authenticationInfo.newCounter, now, login ? now : null, row.passkeyId, row.userId, row.counter, row.email, Number(login)).first();
 	if (!updated) throw invalid();
 	return row;
 }
 
 async function login(c, input) {
 	await allowLogin(c, 'verify');
-	const { userId, email, retryOptions } = await assertion(c, null, loginIntent(input), input?.proof);
-	return retryOptions ? { retryOptions } : { userId, email };
+	const { userId, email } = await assertion(c, null, loginIntent(input), input?.proof);
+	return { userId, email };
 }
 
 async function verify(c, userId, action, input) {

@@ -66,6 +66,13 @@ async function signIn() {
 	return call('/login/passkey', { proof: device.assert(options.data) });
 }
 
+async function presenceOnlyLogin() {
+	const { data } = await call('/login/passkey/options', { userVerification: 'preferred' });
+	expect(data.userVerification).toBe('preferred');
+	expect(data.allowCredentials ?? []).toEqual([]);
+	return { proof: device.assert(data, { flags: 1 }), userVerification: data.userVerification };
+}
+
 it('匿名登录只按凭证归属建立会话，访问个人接口和退出均沿用原有会话流程', async () => {
 	const key = await bind();
 	expect((await call('/my/passkey/list')).code).toBe(401);
@@ -97,50 +104,36 @@ it('普通用户选择优先验证时仅确认在场即可登录，旧客户端�
 	expect(denied.code).toBe(403);
 	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(1);
 
-	const { data } = await call('/login/passkey/options', { userVerification: 'preferred' });
-	expect(data.userVerification).toBe('preferred');
-	expect(data.allowCredentials ?? []).toEqual([]);
-	const login = await call('/login/passkey', {
-		proof: device.assert(data, { flags: 1 }), userVerification: data.userVerification,
-	});
+	const login = await call('/login/passkey', await presenceOnlyLogin());
 	expect(login.code).toBe(200);
-	expect(login.data).not.toHaveProperty('retryOptions');
 	expect((await call('/my/passkey/list', undefined, login.data.token)).code).toBe(200);
 	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(2);
 });
 
-it('站长缺少用户验证时仅凭有效签名获取同一凭证的重试请求，验证成功后才建立会话', async () => {
-	await bind();
-	const options = () => call('/login/passkey/options', { userVerification: 'preferred' });
-	const { data: first } = await options();
+it('站长仅确认在场可直接登录，创建 API 密钥仍须完成用户验证', async () => {
 	env.admin = email;
-	const invalid = device.assert(first, { flags: 1 });
-	invalid.response.response.signature = device.assert(first).response.response.signature;
-	const denied = await call('/login/passkey', { proof: invalid, userVerification: first.userVerification });
-	expect(denied.code).toBe(403);
-	expect(denied.data?.retryOptions).toBeUndefined();
+	const key = await bind();
+	expect(key.scope).toBe('owner');
+	const invalid = await presenceOnlyLogin();
+	const input = await presenceOnlyLogin();
+	invalid.proof.response.response.signature = input.proof.response.response.signature;
+	expect((await call('/login/passkey', invalid)).code).toBe(403);
+	expect(db.prepare('SELECT last_login_at FROM user_passkey').get().last_login_at).toBeNull();
 
-	const { data } = await options();
-	const pending = await call('/login/passkey', {
-		proof: device.assert(data, { flags: 1 }), userVerification: data.userVerification,
-	});
-	expect(pending.code).toBe(200);
-	expect(pending.data).toEqual({ retryOptions: expect.any(Object) });
-	const { retryOptions } = pending.data;
-	expect(retryOptions.challenge).not.toBe(data.challenge);
-	expect(retryOptions.userVerification).toBe('required');
-	expect(retryOptions.allowCredentials.map(item => item.id)).toEqual([device.credentialId]);
-	const lastLogin = () => db.prepare('SELECT last_login_at FROM user_passkey').get().last_login_at;
-	expect(lastLogin()).toBeNull();
-	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(1);
-
-	const proof = device.assert(retryOptions);
-	delete proof.response.response.userHandle;
-	const login = await call('/login/passkey', { proof, userVerification: retryOptions.userVerification });
-	expect(login.code).toBe(200);
-	expect((await call('/my/passkey/list', undefined, login.data.token)).code).toBe(200);
-	expect(lastLogin()).toBeGreaterThan(0);
+	const login = await call('/login/passkey', input);
+	expect(login.data).toEqual({ token: expect.any(String) });
+	const { token } = login.data;
+	const keys = await call('/my/passkey/list', undefined, token);
+	expect(keys.data.list[0].lastLoginAt).toBeGreaterThan(0);
+	expect((await call('/login/passkey', input)).code).toBe(403);
 	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(2);
+
+	const fields = { name: 'Archive', scopes: ['account:query'], days: 7 };
+	const { data } = await call('/api-key/passkey/options', { action: 'create', ...fields }, token);
+	expect(data.userVerification).toBe('required');
+	const proof = device.assert(data, { flags: 1 });
+	expect((await call('/api-key/create', { ...fields, proof }, token)).code).toBe(403);
+	expect((await call('/api-key/list', undefined, token)).data).toEqual([]);
 });
 
 it('密码开关立即阻止密码登录、注册和后台新增，但允许已有凭证登录；关闭通行密钥后密码仍可用', async () => {

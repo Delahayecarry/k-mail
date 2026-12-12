@@ -570,7 +570,6 @@ export type PasskeyUpgrade =
 export type SecurityAction = PersonalAction | PasskeyUpgrade | { action: 'disablePassword' | 'deleteAccount' }
 export type AuthenticationProof = { challenge: string; response: AuthenticationResponseJSON }
 type LoginVerification = 'preferred' | 'required'
-type PasskeyLoginResult = { token: string } | { retryOptions: PublicKeyCredentialRequestOptionsJSON }
 export type IdentityCheck =
   | { password: string }
   | { proof: AuthenticationProof }
@@ -581,7 +580,7 @@ export const personalPasskeys = {
   loginOptions: (userVerification: LoginVerification) => request<PublicKeyCredentialRequestOptionsJSON>('/login/passkey/options', {
     method: 'POST', body: { userVerification }, timeout: 15000,
   }),
-  login: (proof: AuthenticationProof, userVerification: LoginVerification) => request<PasskeyLoginResult>('/login/passkey', {
+  login: (proof: AuthenticationProof, userVerification: LoginVerification) => request<{ token: string }>('/login/passkey', {
     method: 'POST', body: { proof, userVerification }, timeout: 30000,
   }),
   list: (signal: AbortSignal) => request<PersonalPasskeys>('/my/passkey/list', { signal, timeout: 15000 }),

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   canRemovePasskey, loginWithPasskey, ownerPasskeyOrigin, ownerSetupStep, passkeyAvailability,
-  rememberPasskeyVerification, verificationMethods,
+  verificationMethods,
 } from '../src/components/auth/passkeys.ts'
 import {
   startReauthorization, captureReauthorization, takeReauthorization, consumeOAuthCallback,
@@ -19,12 +19,9 @@ test('站点不支持通行密钥时禁用操作，不展示开发环境提示',
   }
 })
 
-const retryOptions = {
-  challenge: 'second', userVerification: 'required', allowCredentials: [{ id: 'original', type: 'public-key' }],
-}
 const signedIn = { token: 'valid-token' }
 
-function signIn({ responses = [signedIn], initial, cancel, switchAt, retryId = 'original' } = {}) {
+function signIn({ result = signedIn, initial, cancel, switchAt } = {}) {
   const calls = []
   const api = {
     async loginOptions(level) {
@@ -33,91 +30,44 @@ function signIn({ responses = [signedIn], initial, cancel, switchAt, retryId = '
     },
     async login(proof, level) {
       calls.push(['login', proof.challenge, level])
-      return responses.shift()
+      return result
     },
   }
   const run = () => loginWithPasskey('zh', api, () => calls.length !== switchAt, async (_, options) => {
     calls.push(['prompt', options.challenge, options.userVerification])
-    if (options.challenge === cancel) return null
-    return { challenge: options.challenge, response: { id: options.challenge === 'first' ? 'original' : retryId } }
+    return cancel ? null : { challenge: options.challenge, response: { id: 'original' } }
   })
   return { calls, run }
 }
 
-test('默认请求 preferred，按服务端实际下发的级别提交，兼容旧版 required', async t => {
+test('所有账号都请求 preferred，忽略站长旧偏好，按实际下发的级别只验证一次', async t => {
   setup(t)
+  const read = t.mock.method(localStorage, 'getItem', key => key === 'kmail:passkey:requireUV' ? '1' : null)
   for (const level of ['preferred', 'required']) {
     const { calls, run } = signIn({ initial: level })
     assert.equal(await run(), signedIn.token)
     assert.deepEqual(calls, [['options', 'preferred'], ['prompt', 'first', level], ['login', 'first', level]])
   }
+  assert.equal(read.mock.callCount(), 0)
 })
 
-test('仅记住强验证偏好，切换普通用户时清除，存储不可用时仍可登录', async t => {
-  setup(t)
-  const values = new Map()
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
-    getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key),
-  } })
-  rememberPasskeyVerification(true)
-  assert.deepEqual([...values.values()], ['1'])
-  const owner = signIn()
-  assert.equal(await owner.run(), signedIn.token)
-  assert.deepEqual(owner.calls[0], ['options', 'required'])
-  rememberPasskeyVerification(false)
-  assert.equal(values.size, 0)
-  const member = signIn()
-  assert.equal(await member.run(), signedIn.token)
-  assert.deepEqual(member.calls[0], ['options', 'preferred'])
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('blocked') } })
-  rememberPasskeyVerification(true)
-  const fallback = signIn()
-  assert.equal(await fallback.run(), signedIn.token)
-  assert.deepEqual(fallback.calls[0], ['options', 'preferred'])
-})
-
-test('站长缺少用户验证时沿用原凭证，使用服务端返回的新挑战且仅追加一次验证', async t => {
-  setup(t)
-  const { calls, run } = signIn({ responses: [{ retryOptions }, signedIn] })
-  assert.equal(await run(), signedIn.token)
-  assert.deepEqual(calls, [
-    ['options', 'preferred'], ['prompt', 'first', 'preferred'], ['login', 'first', 'preferred'],
-    ['prompt', 'second', 'required'], ['login', 'second', 'required'],
-  ])
-  const repeat = signIn({ responses: [{ retryOptions }, { retryOptions }] })
-  await assert.rejects(repeat.run(), /登录失败/)
-  assert.deepEqual(repeat.calls, calls)
-})
-
-test('拒绝无效令牌、错误的重试请求和切换凭证', async t => {
-  setup(t)
-  for (const result of [null, {}, { token: ' ' }, { token: 42 },
-    { retryOptions: { ...retryOptions, userVerification: 'preferred' } },
-    { retryOptions: { ...retryOptions, challenge: 'first' } },
-    { retryOptions: { ...retryOptions, allowCredentials: [] } },
-    { retryOptions: { ...retryOptions, allowCredentials: [{ id: 'other' }] } },
-  ]) {
-    const { run, calls } = signIn({ responses: [result] })
+test('拒绝无效令牌，旧版重试响应也不会触发第二次验证', async () => {
+  const retryOptions = {
+    challenge: 'second', userVerification: 'required', allowCredentials: [{ id: 'original', type: 'public-key' }],
+  }
+  for (const result of [null, {}, { token: ' ' }, { token: 42 }, { retryOptions }]) {
+    const { run, calls } = signIn({ result })
     await assert.rejects(run(), /登录失败/)
     assert.equal(calls.length, 3)
   }
-  const required = signIn({ initial: 'required', responses: [{ retryOptions }] })
-  await assert.rejects(required.run(), /登录失败/)
-  assert.equal(required.calls.length, 3)
-  const changed = signIn({ responses: [{ retryOptions }], retryId: 'other' })
-  await assert.rejects(changed.run(), /登录失败/)
-  assert.equal(changed.calls.length, 4)
 })
 
-test('任一轮取消或等待期间切换会话都会立即结束，不提交后续签名或返回令牌', async t => {
-  setup(t)
-  for (const [cancel, count] of [['first', 2], ['second', 4]]) {
-    const { run, calls } = signIn({ cancel, responses: [{ retryOptions }, signedIn] })
-    assert.equal(await run(), null)
-    assert.equal(calls.length, count)
-  }
-  for (let switchAt = 1; switchAt <= 5; switchAt++) {
-    const { run, calls } = signIn({ switchAt, responses: [{ retryOptions }, signedIn] })
+test('取消或等待期间切换会话都会立即结束，不提交后续签名或返回令牌', async () => {
+  const cancelled = signIn({ cancel: true })
+  assert.equal(await cancelled.run(), null)
+  assert.equal(cancelled.calls.length, 2)
+  for (let switchAt = 1; switchAt <= 3; switchAt++) {
+    const { run, calls } = signIn({ switchAt })
     assert.equal(await run(), null)
     assert.equal(calls.length, switchAt)
   }

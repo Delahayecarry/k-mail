@@ -7,7 +7,6 @@ import { ThemeProvider, useTheme } from '@/lib/theme'
 import { LoginScreen } from '@/components/LoginScreen'
 import { SiteNoticeHost, showSiteNotice } from '@/components/auth/SiteNotice'
 import { captureReauthorization, discardOAuthCallback } from '@/components/auth/oauth'
-import { rememberPasskeyVerification } from '@/components/auth/passkeys'
 import { MAIL_TOASTER_ID } from '@/lib/toast'
 import { LinkConfirmHost } from '@/components/LinkConfirm'
 
@@ -61,10 +60,7 @@ function AppShell() {
       if (token) {
         try {
           const info = await api.getUserInfo()
-          if (id === bootId.current && token === localStorage.getItem('token')) {
-            rememberPasskeyVerification(info.permKeys?.includes('*'))
-            setUser(info)
-          }
+          if (id === bootId.current && token === localStorage.getItem('token')) setUser(info)
         } catch (error) {
           if (id !== bootId.current) return
           if (!(error instanceof ApiError && error.code === 401)) throw error
