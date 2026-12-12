@@ -3,6 +3,8 @@ import { Inbox, Loader2, RefreshCw, TriangleAlert } from 'lucide-react'
 import type { Lang } from '@/lib/i18n'
 import { Button } from '@/components/ui'
 import type { AdminViewDef } from './registry'
+import { PageImportError } from './page-loader'
+import { hasDeploymentChanged, pageBuild, reservePageReload } from './page-version'
 
 type PageProps = { lang: Lang; view: AdminViewDef; onBack: () => void }
 
@@ -30,7 +32,7 @@ export function PageSkeleton({ lang, title }: { lang: Lang; title: string }) {
   )
 }
 
-function PageNotice({ lang, view, onBack, slow }: PageProps & { slow?: boolean }) {
+function PageNotice({ lang, view, onBack, slow, outdated }: PageProps & { slow?: boolean; outdated?: boolean }) {
   const zh = lang === 'zh'
   const title = view.label[lang]
   return (
@@ -41,12 +43,16 @@ function PageNotice({ lang, view, onBack, slow }: PageProps & { slow?: boolean }
           : <TriangleAlert aria-hidden className="h-6 w-6 text-amber-500" />}
         <div role={slow ? 'status' : 'alert'}>
           <h2 className="text-[15px] font-semibold text-fg">
-            {slow
+            {outdated
+              ? (zh ? '站点已更新' : 'An update is available')
+              : slow
               ? (zh ? `${title}加载时间较长` : `${title} is taking longer than expected`)
               : (zh ? `无法打开${title}` : `Could not open ${title}`)}
           </h2>
           <p className="mt-1 text-[13px] text-fg-2">
-            {slow
+            {outdated
+              ? (zh ? `请先保存未完成的操作，再刷新页面打开${title}。` : `Save your work, then reload to open ${title}.`)
+              : slow
               ? (zh ? '可以继续等待，或检查网络后刷新页面。' : 'You can wait, or check your connection and reload.')
               : (zh ? '请检查网络后刷新页面，或先返回邮箱。' : 'Check your connection and reload, or return to your inbox.')}
           </p>
@@ -75,9 +81,10 @@ function PageWait(props: PageProps) {
   return slow ? <PageNotice {...props} slow /> : <PageSkeleton lang={lang} title={view.label[lang]} />
 }
 
-// 按页面挂载边界，错误只影响内容区。动态模块可能已被浏览器缓存为失败，交给用户决定是否刷新。
-export class PageBoundary extends Component<PageProps & { children: ReactNode }> {
-  state = { failed: false }
+// 按页面挂载边界，错误只影响内容区。模块加载失败时才检查是否已发布其他版本。
+export class PageBoundary extends Component<PageProps & { children: ReactNode; canReload: () => boolean }> {
+  state = { failed: false, outdated: false }
+  private versionCheck?: AbortController
 
   static getDerivedStateFromError() {
     return { failed: true }
@@ -85,11 +92,28 @@ export class PageBoundary extends Component<PageProps & { children: ReactNode }>
 
   componentDidCatch(error: Error) {
     console.error('[K-Mail] Page failed', this.props.view.id, error)
+    if (error instanceof PageImportError && import.meta.env.PROD) void this.checkVersion()
+  }
+
+  componentWillUnmount() {
+    this.versionCheck?.abort()
+  }
+
+  private async checkVersion() {
+    const controller = new AbortController()
+    this.versionCheck = controller
+    const timer = window.setTimeout(() => controller.abort(), 4000)
+    const changed = await hasDeploymentChanged(pageBuild().buildTime, controller.signal)
+    window.clearTimeout(timer)
+    if (!changed || controller.signal.aborted) return
+    this.setState({ outdated: true })
+    // 只恢复当前正在访问的页面。预加载失败、切走或正在编辑时不会打断用户。
+    if (!document.hidden && this.props.canReload() && reservePageReload()) window.location.reload()
   }
 
   render() {
-    const { children, ...props } = this.props
-    if (this.state.failed) return <PageNotice {...props} />
+    const { children, canReload, ...props } = this.props
+    if (this.state.failed) return <PageNotice {...props} outdated={this.state.outdated} />
     return <Suspense fallback={<PageWait {...props} />}>{children}</Suspense>
   }
 }

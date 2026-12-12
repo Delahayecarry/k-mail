@@ -32,11 +32,34 @@ function buildInfo() {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE')
+  const info = buildInfo()
   return {
-    plugins: [react(), tailwindcss()],
-    define: {
-      __BUILD_INFO__: JSON.stringify(buildInfo()),
-    },
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: 'kmail-app-version',
+        // 不把每次都变的构建信息编进脚本，否则未改动的管理页分包也会跟着换文件名。
+        transformIndexHtml() {
+          return [{
+            tag: 'meta',
+            attrs: {
+              name: 'kmail-build',
+              content: info.buildTime,
+              'data-sha': info.sha,
+              'data-commit-time': info.commitTime,
+            },
+          }]
+        },
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'app-version.json',
+            source: JSON.stringify({ buildTime: info.buildTime }),
+          })
+        },
+      },
+    ],
     server: {
       host: true,
       port: 3001,

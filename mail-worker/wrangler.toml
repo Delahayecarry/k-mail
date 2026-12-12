@@ -38,7 +38,7 @@ binding = "ai"
 [assets]
 binding = "assets"		# Assets binding name; do not change
 directory = "./dist"	# Built frontend assets directory, default dist
-not_found_handling = "single-page-application"
+not_found_handling = "none"
 run_worker_first = [ "/api/*", "/oss/*", "/static/*", "/attachments/*", "/proxy", "/realtime" ]
 
 [triggers]

@@ -6,6 +6,16 @@
 #   style-src / img-src / font-src 放开 https:，邮件正文里的样式、图片、字体才能正常显示。
 #   connect-src 放开 https: 与 wss:，用于版本检查，以及前后端分开部署时访问 API 和实时推送。
 #
+# 每次进入页面都校验入口版本，避免旧 HTML 继续引用已下线的分包。
+/
+  Cache-Control: no-cache
+/login*
+  Cache-Control: no-cache
+/share*
+  Cache-Control: no-cache
+/app-version.json
+  Cache-Control: no-store
+
 # 登录页预览（login-preview.html）只允许被本站后台内嵌，其余页面一律禁止被嵌入。
 /*
   X-Content-Type-Options: nosniff

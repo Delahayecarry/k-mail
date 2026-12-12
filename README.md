@@ -145,9 +145,12 @@ MAIL
 | 命令 | 用途 |
 | --- | --- |
 | `pnpm --filter mail-web run typecheck` | 检查前端 TypeScript 类型 |
+| `pnpm --filter mail-web run test` | 检查页面加载、版本切换和设置预览 |
 | `pnpm test` | 运行主站后端单元测试 |
 | `pnpm run build` | 将 React 前端构建到 `mail-worker/dist/` |
 | `pnpm run deploy` | 发布主站，优先使用 `mail-worker/wrangler.local.toml`，详见[命令行部署](https://k-mail-docs.kyx03.org/guide/cli) |
+
+如果沿用旧的 `wrangler.local.toml`，请把 `[assets]` 下的 `not_found_handling` 改为 `"none"`。登录回调和分享页由构建产物中的 `_redirects` 转到首页。失效的 `/assets/` 脚本和样式应返回 404，避免浏览器把首页当成脚本加载。
 
 ## 项目结构
 

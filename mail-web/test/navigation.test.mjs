@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createPageLoader } from '../src/components/admin/page-loader.ts'
+import { createPageLoader, PageImportError } from '../src/components/admin/page-loader.ts'
+import { hasDeploymentChanged, reservePageReload } from '../src/components/admin/page-version.ts'
 import {
   cacheSettingsPreview,
   clearSettingsPreview,
@@ -33,9 +34,51 @@ test('预载失败后允许重新请求模块', async () => {
     return { default: 'ready' }
   })
   loader.preload()
-  await assert.rejects(loader.load(), /offline/)
+  await assert.rejects(loader.load(), { constructor: PageImportError, message: 'offline' })
   assert.equal((await loader.load()).default, 'ready')
   assert.equal(calls, 2)
+})
+
+test('只在成功拿到不同的构建版本时恢复页面，断网、缺失和 HTML 回退都不刷新', async t => {
+  const current = '2026-01-01T12:00:00.000Z'
+  const next = '2026-01-01T12:30:00.000Z'
+  const signal = new AbortController().signal
+  const replies = [
+    Response.json({ buildTime: next }),
+    Response.json({ buildTime: current }),
+    Response.json({ buildTime: next }, { status: 404 }),
+    new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }),
+    Response.json({ buildTime: 'invalid' }),
+  ]
+  const request = t.mock.method(globalThis, 'fetch', async () => {
+    if (!replies.length) throw new TypeError('offline')
+    return replies.shift()
+  })
+  assert.equal(await hasDeploymentChanged('', signal), false)
+  assert.equal(request.mock.callCount(), 0)
+  assert.equal(await hasDeploymentChanged(current, signal), true)
+  assert.deepEqual(request.mock.calls[0].arguments, ['/app-version.json', { cache: 'no-store', signal }])
+  for (let i = 0; i < 5; i++) assert.equal(await hasDeploymentChanged(current, signal), false)
+})
+
+test('自动恢复有冷却时间，拒绝 sessionStorage 时保留手动刷新', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100_000 })
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'sessionStorage', original)
+    else delete globalThis.sessionStorage
+  })
+  const entries = new Map()
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: { getItem: key => entries.get(key), setItem: (key, value) => entries.set(key, value) },
+  })
+  assert.equal(reservePageReload(), true)
+  assert.equal(reservePageReload(), false)
+  t.mock.timers.tick(60_000)
+  assert.equal(reservePageReload(), true)
+  Object.defineProperty(globalThis, 'sessionStorage', { get() { throw new Error('denied') } })
+  assert.equal(reservePageReload(), false)
 })
 
 test('预览仅属于当前登录，保存后失效，超过 30 秒不再读取', t => {

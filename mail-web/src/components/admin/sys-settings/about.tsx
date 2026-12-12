@@ -6,6 +6,7 @@ import type { Lang } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui'
 import { Badge } from '../kit'
+import { pageBuild } from '../page-version'
 import { fmt, type Tt } from './dict'
 import { SysRow, type SettingData } from './shared'
 
@@ -17,7 +18,7 @@ export const GITHUB_URL = `https://github.com/${GITHUB_REPO}`
 /* ------------------------------------------------------------------ */
 
 /** 构建时注入的部署信息（见 vite.config.ts） */
-export const DEPLOY = __BUILD_INFO__
+export const DEPLOY = pageBuild()
 export const DEPLOY_SHORT = DEPLOY.sha ? DEPLOY.sha.slice(0, 7) : 'dev'
 
 export interface UpstreamCommit {

@@ -2857,6 +2857,12 @@ export function Workspace({
                       view={activeAdminView}
                       lang={lang}
                       onBack={() => openView('mail')}
+                      canReload={() =>
+                        readViewFromHash() === activeAdminView.id &&
+                        !composeOpen && !createOpen && !shareOpen && !generatingRandom &&
+                        !pendingEmailDeletesRef.current.size && !pendingAccountDeletesRef.current.size &&
+                        !document.querySelector('[role="dialog"], [role="alertdialog"]')
+                      }
                     >
                       <activeAdminView.Component
                         lang={lang}
