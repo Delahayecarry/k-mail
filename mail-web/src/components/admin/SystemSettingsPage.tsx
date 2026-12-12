@@ -69,13 +69,13 @@ import {
   AutoCleanForm,
   BackgroundForm,
   BlacklistForm,
+  DeliveryTokenForm,
+  DeliveryTokenList,
   EmailPrefixForm,
   ForwardEmailForm,
   ForwardRulesForm,
   NoticeForm,
   OAuthForm,
-  ResendForm,
-  ResendList,
   S3Form,
   TitleForm,
   TranslateLimitForm,
@@ -83,8 +83,14 @@ import {
   VerifyCountForm,
   WebhookForm,
   type OAuthKey,
+  type TokenField,
   type VerifyCountField,
 } from './sys-settings/dialogs'
+
+const DELIVERY_PROVIDERS = {
+  resendTokens: { name: 'Resend', row: 'delivery', label: 'resendToken', hint: 'resendHint' },
+  sendflareTokens: { name: 'Sendflare', row: 'sendflare', label: 'sendflareToken', hint: 'sendflareHint' },
+} as const
 
 type DialogState =
   | {
@@ -92,7 +98,6 @@ type DialogState =
         | 'title'
         | 'emailPrefix'
         | 'background'
-        | 'resendList'
         | 'blacklist'
         | 'autoClean'
         | 'forwardEmail'
@@ -104,7 +109,8 @@ type DialogState =
         | 'translate'
         | 'translateLimit'
     }
-  | { type: 'resend'; domain?: string }
+  | { type: 'deliveryToken'; field: TokenField; domain?: string }
+  | { type: 'deliveryTokenList'; field: TokenField }
   | { type: 'verify'; field: VerifyCountField }
   | { type: 'oauth'; platform: OAuthKey }
 
@@ -174,9 +180,9 @@ const VERIFY_ROW: Record<VerifyCountField, string> = {
 /** 弹窗保存后在对应设置行上显示「已保存」 */
 function dialogRowId(d: DialogState): string {
   switch (d.type) {
-    case 'resend':
-    case 'resendList':
-      return 'delivery'
+    case 'deliveryToken':
+    case 'deliveryTokenList':
+      return DELIVERY_PROVIDERS[d.field].row
     case 'verify':
       return VERIFY_ROW[d.field]
     case 'oauth':
@@ -371,16 +377,16 @@ export default function SystemSettingsPage({
     [save, markRow]
   )
 
-  /** 删除某个域名的 Resend Token：后端会去掉值为空的 Token */
-  const deleteResendToken = async (domain: string) => {
+  const deleteDeliveryToken = async (field: TokenField, domain: string) => {
+    const provider = DELIVERY_PROVIDERS[field].name
     const ok = await confirm({
-      title: fmt(tt('deleteTokenConfirm'), { domain }),
+      title: fmt(tt('deleteTokenConfirm'), { domain, provider }),
       description: tt('deleteTokenDesc'),
       confirmText: tt('delete'),
       danger: true,
     })
     if (!ok) return
-    if (await save({ resendTokens: { [domain]: '' } }, { close: false, silentSuccess: true })) {
+    if (await save({ [field]: { [domain]: '' } }, { close: false, silentSuccess: true })) {
       toast.success(tt('delSuccess'))
     }
   }
@@ -625,26 +631,32 @@ export default function SystemSettingsPage({
             />
           ),
         }
-      case 'resend':
+      case 'deliveryToken': {
+        const { field, domain } = dialog
+        const { name, hint } = DELIVERY_PROVIDERS[field]
         return {
-          title: tt('addResendToken'),
-          desc: tt('resendHint'),
-          body: <ResendForm key={dialog.domain || ''} {...base} initialDomain={dialog.domain} />,
+          title: fmt(tt(domain ? 'editToken' : 'addToken'), { provider: name }),
+          desc: field === 'sendflareTokens' ? tt('sendflarePriority') : tt(hint),
+          body: <DeliveryTokenForm key={field + domain} {...base} field={field} initialDomain={domain} />,
         }
-      case 'resendList':
+      }
+      case 'deliveryTokenList': {
+        const { field } = dialog
         return {
-          title: tt('resendTokenList'),
+          title: fmt(tt('tokenList'), { provider: DELIVERY_PROVIDERS[field].name }),
           width: 'max-w-xl',
           body: (
-            <ResendList
+            <DeliveryTokenList
               setting={setting}
+              field={field}
               tt={tt}
               canSet={canSet}
-              onEdit={(domain) => setDialog({ type: 'resend', domain })}
-              onDelete={deleteResendToken}
+              onEdit={(domain) => setDialog({ type: 'deliveryToken', field, domain })}
+              onDelete={(domain) => deleteDeliveryToken(field, domain)}
             />
           ),
         }
+      }
       case 'blacklist':
         return {
           title: tt('blackList'),
@@ -768,7 +780,28 @@ export default function SystemSettingsPage({
 
   const dlg = renderDialog()
   const s = setting
-  const resendCount = Object.keys(s.resendTokens || {}).length
+  const deliveryRow = (field: TokenField) => {
+    const { row, label, hint } = DELIVERY_PROVIDERS[field]
+    const count = Object.keys(s[field] || {}).length
+    return (
+      <SysRow id={row} label={tt(label)} hint={tt(hint)}>
+        {configBtn(
+          () => openDialog({ type: 'deliveryTokenList', field }),
+          `${tt('view')} · ${fmt(tt('tokenCount'), { n: count })}`,
+          <List className="h-3.5 w-3.5" />
+        )}
+        <Button
+          variant="soft"
+          size="sm"
+          disabled={!canSet}
+          onClick={() => openDialog({ type: 'deliveryToken', field })}
+        >
+          <Plus className="h-3.5 w-3.5" />
+          {tt('add')}
+        </Button>
+      </SysRow>
+    )
+  }
   const blackCount =
     splitList(s.blackFrom).length +
     splitList(s.blackSubject).length +
@@ -1085,24 +1118,8 @@ export default function SystemSettingsPage({
                   <SysRow id="delivery" label={tt('cloudflareEmailSending')} hint={tt('cfEmailHint')}>
                     <Badge tone="green">{tt('enabled')}</Badge>
                   </SysRow>
-                ) : (
-                  <SysRow id="delivery" label={tt('resendToken')} hint={tt('resendHint')}>
-                    {configBtn(
-                      () => openDialog({ type: 'resendList' }),
-                      `${tt('view')} · ${fmt(tt('tokenCount'), { n: resendCount })}`,
-                      <List className="h-3.5 w-3.5" />
-                    )}
-                    <Button
-                      variant="soft"
-                      size="sm"
-                      disabled={!canSet}
-                      onClick={() => openDialog({ type: 'resend' })}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      {tt('add')}
-                    </Button>
-                  </SysRow>
-                )}
+                ) : deliveryRow('resendTokens')}
+                {deliveryRow('sendflareTokens')}
               </SettingGroup>
 
               <SettingGroup id="governance" title={sg.governance}>

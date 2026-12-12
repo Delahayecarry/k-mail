@@ -13,6 +13,8 @@ import BizError from '../error/biz-error';
 import emailUtils from '../utils/email-utils';
 import fileUtils from '../utils/file-utils';
 import { Resend } from 'resend';
+import { getSendflareToken } from './sendflare-token-service';
+import { sendViaSendflare } from './sendflare-service';
 import attService from './att-service';
 import { parseHTML } from 'linkedom';
 import userService from './user-service';
@@ -530,7 +532,7 @@ const emailService = {
 		const { resendTokens, r2Domain, send, domainList } = await settingService.query(c);
 
 		// 引用正文里的 /proxy?url= 还原成原始外链再发。
-		content = proxyService.restoreHtml(content);
+		content = proxyService.restoreHtml(content || '');
 		let { imageDataList, html } = await attService.toImageUrlHtml(c, content);
 
 		//判断是否关闭发件功能
@@ -552,7 +554,7 @@ const emailService = {
 
 		//判断接收方是不是全部为站内邮箱
 		const allInternal = [...receiveEmail, ...ccEmail, ...bccEmail].every(email => {
-			const domain = '@' + emailUtils.getDomain(email);
+			const domain = '@' + emailUtils.getDomain(email).toLowerCase();
 			return domainList.includes(domain);
 		});
 
@@ -603,12 +605,13 @@ const emailService = {
 
 		}
 
-		const domain = emailUtils.getDomain(accountRow.email);
-		const resendToken = resendTokens[domain];
-		const useCloudflareEmail = !!c.env.email;
+		const domain = emailUtils.getDomain(accountRow.email).toLowerCase();
+		const sendflareToken = !allInternal && domainList.includes('@' + domain) ? await getSendflareToken(c, domain) : null;
+		const resendToken = resendTokens?.[domain];
+		const useCloudflareEmail = !sendflareToken && !!c.env.email;
 
 		//如果接收方存在站外邮箱，又没有发信服务
-		if (!useCloudflareEmail && !resendToken && !allInternal) {
+		if (!allInternal && !sendflareToken && !useCloudflareEmail && !resendToken) {
 			throw new BizError(t('noSendProvider'));
 		}
 
@@ -662,7 +665,7 @@ const emailService = {
 
 		// sendParams 用于渠道请求，saveParams 保留保存记录所需的账号、权限和附件数据。
 		const context = {
-			separate, allInternal, useCloudflareEmail, resendToken, sendParams,
+			separate, resendToken, sendParams,
 			saveParams: {
 				accountId, userId, name, subject, text, html,
 				sendEmail: accountRow.email,
@@ -673,12 +676,17 @@ const emailService = {
 			}
 		};
 
-		// 全部站内收件人走本地投递；存在站外收件人时优先 CF，其次 Resend。
+		// 按发件域名显式配置的 Sendflare 优先，未配置时沿用 CF / Resend 的顺序。提交后不跨渠道重试。
 		let deliveries;
 		if (allInternal) {
 			deliveries = this.sendInternal(c, context);
+		} else if (sendflareToken) {
+			sendParams.attachments = await this.toBase64Attachments(sendParams.attachments);
+			// 分开发送逐封提交，避免公开其他收件人。附件可能复用相同的 KV 键，写入需间隔一秒。
+			const intervalMs = sendParams.attachments.length ? 1000 : 200;
+			deliveries = this.sendGrouped(c, context, params => sendViaSendflare(sendflareToken, params), intervalMs);
 		} else if (useCloudflareEmail) {
-			deliveries = this.sendCloudflare(c, context);
+			deliveries = this.sendGrouped(c, context, params => this.sendByCloudflareEmail(c, params));
 		} else {
 			deliveries = this.sendResend(c, context);
 		}
@@ -694,6 +702,18 @@ const emailService = {
 			}
 
 			emailResults.push(...delivery.emails);
+		}
+
+		// 每次发送只更新一次看板统计，避免分开发送时连续写同一 KV 键。额度仍按每封成功记录扣减。
+		if (emailResults.length) {
+			const count = separate ? emailResults.length : quotaCount;
+			const key = kvConst.SEND_DAY_COUNT + dayjs().format('YYYY-MM-DD');
+			try {
+				const previous = Number(await c.env.kv.get(key)) || 0;
+				await c.env.kv.put(key, String(previous + count), { expirationTtl: 86400 });
+			} catch {
+				console.warn('Failed to update daily send statistics');
+			}
 		}
 
 		if (!separate) {
@@ -726,15 +746,16 @@ const emailService = {
 		}
 	},
 
-	// CF 发送：普通发送一次提交所有收件人，分开发送逐人调用并保存结果。
-	async *sendCloudflare(c, { separate, sendParams, saveParams }) {
+	// 普通发送一次提交所有收件人，分开发送逐人调用并保存结果。
+	async *sendGrouped(c, { separate, sendParams, saveParams }, submit, intervalMs = 0) {
 		const recipientGroups = separate
 			? sendParams.receiveEmail.map(address => [address])
 			: [sendParams.receiveEmail];
-		for (const receiveEmail of recipientGroups) {
-			let result;
+		for (const [index, receiveEmail] of recipientGroups.entries()) {
+			if (index > 0 && intervalMs) await new Promise(resolve => setTimeout(resolve, intervalMs));
+			let providerId;
 			try {
-				result = await this.sendByCloudflareEmail(c, { ...sendParams, receiveEmail });
+				providerId = await submit({ ...sendParams, receiveEmail });
 			} catch (error) {
 				if (!separate) throw error;
 				// 分开发送遇到渠道错误即停止，已成功的记录由入口汇总。
@@ -742,7 +763,7 @@ const emailService = {
 				return;
 			}
 			const emailResult = await this.saveSentEmail(c, {
-				...saveParams, receiveEmail, providerId: result.data.id
+				...saveParams, receiveEmail, providerId
 			});
 			yield { emails: [emailResult] };
 		}
@@ -786,7 +807,7 @@ const emailService = {
 		yield { emails };
 	},
 
-	// 三个渠道共用的发件记录保存：恢复正文图片 URL、保存附件并更新发送计数。
+	// 各渠道共用的发件记录保存：恢复正文图片 URL、保存附件并更新发送计数。
 	async saveSentEmail(c, params) {
 		const {
 			accountId, userId, name, subject, text, html, sendEmail, receiveEmail,
@@ -826,20 +847,7 @@ const emailService = {
 			await attService.saveSendAtt(c, attachments, userId, accountId, emailResult.emailId);
 		}
 
-		const attList = await attService.selectByEmailIds(c, [emailResult.emailId]);
-		emailResult.attList = attList;
-
-		const dateStr = dayjs().format('YYYY-MM-DD');
-		let daySendTotal = await c.env.kv.get(kvConst.SEND_DAY_COUNT + dateStr);
-
-		//记录每天发件次数统计
-		if (!daySendTotal) {
-			await c.env.kv.put(kvConst.SEND_DAY_COUNT + dateStr, JSON.stringify(deliveredCount), { expirationTtl: 60 * 60 * 24 });
-		} else  {
-			daySendTotal = Number(daySendTotal) + deliveredCount
-			await c.env.kv.put(kvConst.SEND_DAY_COUNT + dateStr, JSON.stringify(daySendTotal), { expirationTtl: 60 * 60 * 24 });
-		}
-
+		emailResult.attList = await attService.selectByEmailIds(c, [emailResult.emailId]);
 		return emailResult;
 	},
 
@@ -902,12 +910,7 @@ const emailService = {
 		}
 
 		const result = await c.env.email.send(sendForm);
-
-		return {
-			data: {
-				id: result.messageId
-			}
-		};
+		return result.messageId;
 	},
 
 	async sendByResend(resendToken, params) {
@@ -919,7 +922,7 @@ const emailService = {
 			subject: params.subject,
 			text: params.text,
 			html: params.html,
-			attachments: await this.toResendAttachments(params.attachments)
+			attachments: await this.toBase64Attachments(params.attachments)
 		};
 
 		if (params.ccEmail.length > 0) {
@@ -959,7 +962,7 @@ const emailService = {
 		});
 	},
 
-	async toResendAttachments(attachments = []) {
+	async toBase64Attachments(attachments = []) {
 		const result = [];
 
 		for (const attachment of attachments) {

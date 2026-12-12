@@ -59,8 +59,8 @@ export function DeliveryQuality({ data, lang, drill, enabled }: PanelProps & { e
         </div>
       </div>
       <p className="mt-3 border-t border-line pt-3 text-[11px] leading-relaxed text-fg-3">
-        {zh ? '按发件记录计数。站内信和 Cloudflare 使用系统记录，Resend 以回执更新，提交不等于送达。'
-          : 'Based on stored records. Resend updates by webhook; internal and Cloudflare mail use system status. Submission does not confirm delivery.'}
+        {zh ? '按发件记录计数。站内信、Cloudflare 和 Sendflare 使用系统记录，Resend 以回执更新。提交不等于送达。'
+          : 'Resend updates by webhook. Internal mail, Cloudflare and Sendflare use system records. Submission does not confirm delivery.'}
       </p>
     </Panel>
   )

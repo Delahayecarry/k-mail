@@ -14,6 +14,7 @@ import { parseProviders, translateAvailable } from '../utils/translate-utils';
 import translateCacheService, { normalizeCacheDays } from './translate-cache-service';
 import mailDomainStore from '../utils/mail-domain-store';
 import subWorkerStore from '../utils/sub-worker-store';
+import { hasSendflareToken, listSendflareTokens, setSendflareTokens } from './sendflare-token-service';
 
 const normalizeDomain = domain => String(domain || '').trim().replace(/^@/, '').toLowerCase();
 
@@ -113,9 +114,13 @@ const settingService = {
 	},
 
 	async get(c) {
+		const [base, sendflareTokens] = await Promise.all([this.getBase(c), listSendflareTokens(c)]);
+		return { ...base, sendflareTokens };
+	},
 
+	async getBase(c) {
 		const [settingRow, recordList] = await Promise.all([
-			await this.query(c),
+			this.query(c),
 			verifyRecordService.selectListByIP(c)
 		]);
 
@@ -161,6 +166,7 @@ const settingService = {
 	// 运行环境概览：只返回绑定是否存在与域名，不含任何密钥
 	async runtime(c) {
 		const { resendTokens, domainList } = await this.query(c);
+		const domains = (domainList || []).map(normalizeDomain);
 		return {
 			d1: !!c.env.db,
 			kv: !!c.env.kv,
@@ -168,12 +174,17 @@ const settingService = {
 			ai: !!c.env.ai,
 			cfEmail: !!c.env.email,
 			resend: Object.values(resendTokens || {}).some(Boolean),
+			sendflare: await hasSendflareToken(c, domains),
 			storageType: await r2Service.storageType(c),
-			domains: (domainList || []).map(item => String(item).replace(/^@/, ''))
+			domains
 		};
 	},
 
 	async set(c, params) {
+		if (Object.hasOwn(params, 'sendflareTokens')) {
+			if (Object.keys(params).length !== 1) throw new BizError(t('sendflareTokenInvalid'), 400);
+			return setSendflareTokens(c, params.sendflareTokens, await this.domains(c));
+		}
 		const settingData = await this.query(c);
 		let resendTokens = { ...settingData.resendTokens, ...params.resendTokens };
 		Object.keys(resendTokens).forEach(domain => {
@@ -269,12 +280,12 @@ const settingService = {
 		const { blackSubject, blackContent, blackFrom  } = params
 		await orm(c).update(setting).set({ blackSubject, blackContent, blackFrom }).run();
 		await this.refresh(c);
-		return this.get(c);
+		return this.getBase(c);
 	},
 
 	async websiteConfig(c) {
 
-		const settingRow = await this.get(c);
+		const settingRow = await this.getBase(c);
 		const token = await userContext.getToken(c);
 
 		return {

@@ -46,6 +46,7 @@ export interface SettingData {
   ruleType: number
   loginOpacity: number
   resendTokens: Record<string, string>
+  sendflareTokens: Record<string, string>
   noticeTitle: string
   noticeContent: string
   noticeType: string

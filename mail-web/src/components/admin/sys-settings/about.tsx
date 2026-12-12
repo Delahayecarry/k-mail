@@ -326,6 +326,7 @@ export interface RuntimeInfo {
   ai: boolean | null
   cfEmail: boolean
   resend: boolean
+  sendflare: boolean
   storageType: string
   domains: string[]
 }
@@ -334,19 +335,19 @@ export interface RuntimeInfo {
 export function useRuntimeInfo(enabled: boolean, setting: SettingData | null) {
   const [info, setInfo] = useState<RuntimeInfo | null>(null)
   const [fallback, setFallback] = useState(false)
-  const settingRef = useRef(setting)
-  settingRef.current = setting
-  const started = useRef(false)
-
   useEffect(() => {
-    if (!enabled || started.current) return
-    started.current = true
+    if (!enabled || !setting) return
+    const controller = new AbortController()
     http
-      .get<RuntimeInfo>('/setting/runtime')
-      .then((data) => setInfo(data))
+      .get<RuntimeInfo>('/setting/runtime', undefined, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return
+        setFallback(false)
+        setInfo(data)
+      })
       .catch(() => {
-        const s = settingRef.current
-        if (!s) return
+        if (controller.signal.aborted) return
+        const s = setting
         setFallback(true)
         setInfo({
           d1: true,
@@ -355,11 +356,13 @@ export function useRuntimeInfo(enabled: boolean, setting: SettingData | null) {
           ai: null,
           cfEmail: Boolean(s.hasCfEmail),
           resend: Object.keys(s.resendTokens || {}).length > 0,
+          sendflare: (s.domainList || []).some(d => !!s.sendflareTokens?.[d.replace(/^@/, '')]),
           storageType: s.storageType || '',
           domains: (s.domainList || []).map((d) => d.replace(/^@/, '')),
         })
       })
-  }, [enabled])
+    return () => controller.abort()
+  }, [enabled, setting])
 
   return { info, fallback }
 }
@@ -386,7 +389,7 @@ function BindingStatus({ on, tt, onText, offText }: { on: boolean | null | undef
 
 export function RuntimeRows({ info, fallback, tt }: { info: RuntimeInfo | null; fallback: boolean; tt: Tt }) {
   const v = <K extends keyof RuntimeInfo>(k: K) => (info ? info[k] : undefined)
-  const sendOk = info ? info.cfEmail || info.resend : undefined
+  const sendOk = info ? info.cfEmail || info.resend || !!info.sendflare : undefined
   return (
     <>
       {fallback && (
@@ -410,6 +413,7 @@ export function RuntimeRows({ info, fallback, tt }: { info: RuntimeInfo | null; 
         <BindingStatus on={v('ai')} tt={tt} />
       </SysRow>
       <SysRow id="runtime-send" label={tt('runtimeSend')} hint={tt('runtimeSendHint')}>
+        {info?.sendflare && <Badge tone="green">Sendflare</Badge>}
         {info?.cfEmail && <Badge tone="violet">Cloudflare Email</Badge>}
         {info?.resend && <Badge tone="blue">Resend</Badge>}
         <BindingStatus on={sendOk} tt={tt} onText={tt('enabled')} offText={tt('notConfigured')} />

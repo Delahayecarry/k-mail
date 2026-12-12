@@ -217,9 +217,13 @@ export function BackgroundForm({
   )
 }
 
-/* -------------------------------- Resend -------------------------------- */
+/* ------------------------------ 发件服务商凭据 ------------------------------ */
 
-export function ResendForm({ setting, saving, onSave, tt, canSet, initialDomain }: BaseProps & { initialDomain?: string }) {
+export type TokenField = 'resendTokens' | 'sendflareTokens'
+
+export function DeliveryTokenForm({
+  setting, saving, onSave, tt, canSet, field, initialDomain,
+}: BaseProps & { field: TokenField; initialDomain?: string }) {
   // 编辑已删除域名留下的 Token 时，该域名不在当前域名列表里，也要能选中
   const domains = [
     ...(setting.domainList || []),
@@ -227,21 +231,29 @@ export function ResendForm({ setting, saving, onSave, tt, canSet, initialDomain 
   ]
   const [domain, setDomain] = useState(initialDomain || domains[0] || '')
   const [token, setToken] = useState('')
+  const key = domain.replace(/^@/, '')
+  const masked = setting[field]?.[key]
+  const value = token.trim()
+  // 删除只走列表中的二次确认，不把占位符或空值作为新密钥提交。
+  const disabled = !canSet || !key || !value || value === masked || value.includes('******')
   const submit = () => {
-    if (!domain) return
-    onSave({ resendTokens: { [domain.slice(1)]: token } })
+    if (disabled || saving) return
+    onSave({ [field]: { [key]: value } })
   }
   return (
     <>
       <FormStack>
         <Field label={tt('domain')}>
-          <Select value={domain} onChange={setDomain} options={domains.map((d) => ({ value: d, label: d }))} className="w-full" />
+          <Select value={domain} onChange={setDomain} disabled={!!initialDomain || saving} options={domains.map((d) => ({ value: d, label: d }))} className="w-full" />
         </Field>
-        <Field label={tt('token')} hint={tt('addResendTokenDesc')}>
+        <Field label={tt('token')} hint={masked ? tt('replaceTokenHint') : undefined}>
           <Input
             autoFocus
+            type="password"
+            autoComplete="new-password"
+            disabled={saving}
             value={token}
-            placeholder={setting.resendTokens?.[domain.slice(1)] || 're_xxxxxxxx'}
+            placeholder={masked || (field === 'resendTokens' ? 're_xxxxxxxx' : 'Sendflare API Key')}
             onChange={(e) => setToken(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') submit()
@@ -250,26 +262,28 @@ export function ResendForm({ setting, saving, onSave, tt, canSet, initialDomain 
         </Field>
       </FormStack>
       <DialogFooter>
-        <SaveButton saving={saving} disabled={!canSet || !domain} onClick={submit} tt={tt} />
+        <SaveButton saving={saving} disabled={disabled} onClick={submit} tt={tt} />
       </DialogFooter>
     </>
   )
 }
 
-export function ResendList({
+export function DeliveryTokenList({
   setting,
+  field,
   tt,
   canSet,
   onEdit,
   onDelete,
 }: {
   setting: SettingData
+  field: TokenField
   tt: Tt
   canSet: boolean
   onEdit: (domain: string) => void
   onDelete: (domain: string) => void
 }) {
-  const list = Object.entries(setting.resendTokens || {})
+  const list = Object.entries(setting[field] || {})
   const active = new Set((setting.domainList || []).map((d) => d.replace(/^@/, '')))
   return (
     <div className="max-h-[60vh] overflow-y-auto">
@@ -297,9 +311,11 @@ export function ResendList({
               {canSet && (
                 <TD className="text-right">
                   <div className="inline-flex items-center gap-0.5">
-                    <IconAction title={tt('edit')} onClick={() => onEdit('@' + key)}>
-                      <Pencil className="h-4 w-4" />
-                    </IconAction>
+                    {(field !== 'sendflareTokens' || active.has(key)) && (
+                      <IconAction title={tt('edit')} onClick={() => onEdit('@' + key)}>
+                        <Pencil className="h-4 w-4" />
+                      </IconAction>
+                    )}
                     <IconAction title={tt('delete')} danger onClick={() => onDelete(key)}>
                       <Trash2 className="h-4 w-4" />
                     </IconAction>

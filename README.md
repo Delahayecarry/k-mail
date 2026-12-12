@@ -46,7 +46,13 @@
 2. **接入收信域名**。例如用 `mail.example.com` 打开网站，要让 `hello@example.com` 收信，就为 **`example.com`** [启用 Email Routing](https://k-mail-docs.kyx03.org/guide/mail)，将 Catch-all 指向收信 Worker。
 3. **验证站外来信**。在工作台创建 `hello@example.com`，用另一个邮件服务给它发一封带附件的邮件，确认正文和附件都能打开。
 
-站外发信需另行配置 Cloudflare Email Sending 或 Resend。域名分属不同 Cloudflare 账号时，可以[部署收信子服务器](https://k-mail-docs.kyx03.org/guide/sub-worker)。
+站外发信支持 Cloudflare Email Sending、Resend 和 [Sendflare](https://docs.sendflare.com/docs/)。域名分属不同 Cloudflare 账号时，可以[部署收信子服务器](https://k-mail-docs.kyx03.org/guide/sub-worker)。
+
+使用 Sendflare 时，先在服务商验证发件域名并创建 [API Key](https://app.sendflare.com/apiKeys)，再到「系统设置 → 邮件设置 → 发件服务商凭据」添加 Sendflare Token，选择域名并粘贴密钥。凭据保存在主站 D1，首次使用自动建表。
+
+配置了 Sendflare 的域名优先通过它发送站外邮件。未配置时沿用原顺序，先用 Cloudflare Email Sending，未绑定时用该域名的 Resend。发信失败后不会自动换服务商重发。收件人全部在站内时仍走本地投递。
+
+Sendflare 使用发件邮箱作为回复地址。K-Mail 保留本地回复关联，收件方可能把回复显示为新会话。「已发送」表示服务商已受理，实际送达情况请在 Sendflare 查看。
 
 ## 更新与迁移
 

@@ -67,7 +67,7 @@ export const SYS_SETTING_SECTIONS: readonly SysSettingSectionMeta[] = [
     squircleClass: 'bg-gradient-to-b from-[#38BDF8] to-[#0284C7]',
     label: { zh: '邮件设置', en: 'Mail Engine' },
     shortLabel: { zh: '邮件设置', en: 'Mail Engine' },
-    desc: { zh: '配置收发件总开关、Resend 发件密钥、黑名单拦截与定期清理', en: 'Configure receiving/sending switches, Resend tokens, blocklist, and auto-cleanup' },
+    desc: { zh: '配置收发件总开关、发件服务商凭据、黑名单拦截与定期清理', en: 'Configure incoming and outgoing mail, provider credentials, blocklist, and auto-cleanup' },
   },
   {
     id: 'push',

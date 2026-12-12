@@ -49,6 +49,7 @@ export const SEARCH_ENTRIES: SearchEntry[] = [
   { id: 'send', section: 'email', group: 'mailCore', label: 'sendEmail', hint: 'sendEmailHint', keywords: 'send' },
   { id: 'noRecipient', section: 'email', group: 'mailCore', label: 'noRecipientTitle', hint: 'noRecipientDesc', keywords: 'catch-all' },
   { id: 'delivery', section: 'email', group: 'delivery', label: 'resendToken', hint: 'resendHint', keywords: 'cloudflare email sending 发件 发信 api key' },
+  { id: 'sendflare', section: 'email', group: 'delivery', label: 'sendflareToken', hint: 'sendflareHint', keywords: 'sendflare 发件 发信 api key' },
   { id: 'blacklist', section: 'email', group: 'governance', label: 'blackList', hint: 'blackListDesc', keywords: 'blacklist spam 垃圾 拦截' },
   { id: 'autoClean', section: 'email', group: 'governance', label: 'autoClean', hint: 'autoCleanDesc', keywords: 'cleanup retention 清理' },
 
@@ -86,7 +87,7 @@ export const SEARCH_ENTRIES: SearchEntry[] = [
   { id: 'runtime-kv', section: 'about', group: 'runtimeEnv', label: 'runtimeKv', hint: 'runtimeKvHint', keywords: 'kv binding 绑定' },
   { id: 'runtime-r2', section: 'about', group: 'runtimeEnv', label: 'runtimeR2', hint: 'runtimeR2Hint', keywords: 'r2 bucket binding 绑定' },
   { id: 'runtime-ai', section: 'about', group: 'runtimeEnv', label: 'runtimeAi', hint: 'runtimeAiHint', keywords: 'ai binding 绑定' },
-  { id: 'runtime-send', section: 'about', group: 'runtimeEnv', label: 'runtimeSend', hint: 'runtimeSendHint', keywords: 'resend cloudflare email 发信' },
+  { id: 'runtime-send', section: 'about', group: 'runtimeEnv', label: 'runtimeSend', hint: 'runtimeSendHint', keywords: 'sendflare resend cloudflare email 发信' },
   { id: 'runtime-domains', section: 'about', group: 'runtimeEnv', label: 'runtimeDomains', hint: 'runtimeDomainsHint', keywords: 'domain 域名' },
   { id: 'community', section: 'about', group: 'aboutInfo', label: 'community', keywords: 'github 社区' },
   { id: 'help', section: 'about', group: 'aboutInfo', label: 'help', hint: 'document', keywords: 'docs documentation 文档' },
