@@ -6,7 +6,7 @@ import path from 'path'
 
 function git(args: string) {
   try {
-    return execSync(`git ${args}`, { cwd: __dirname, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
+    return execSync(`git ${args}`, { cwd: import.meta.dirname, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
   } catch {
     return ''
   }
@@ -66,18 +66,18 @@ export default defineConfig(({ mode }) => {
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, 'src'),
+        '@': path.resolve(import.meta.dirname, 'src'),
       },
     },
     build: {
       target: 'es2022',
       outDir: env.VITE_OUT_DIR || '../mail-worker/dist',
       emptyOutDir: true,
-      rollupOptions: {
+      rolldownOptions: {
         input: {
-          main: path.resolve(__dirname, 'index.html'),
+          main: path.resolve(import.meta.dirname, 'index.html'),
           // 后台「效果预览」内嵌的登录页
-          loginPreview: path.resolve(__dirname, 'login-preview.html'),
+          loginPreview: path.resolve(import.meta.dirname, 'login-preview.html'),
         },
       },
     },
