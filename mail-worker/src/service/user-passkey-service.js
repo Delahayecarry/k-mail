@@ -141,11 +141,17 @@ async function allowLogin(c, step) {
 	await ensure(c);
 }
 
-async function loginOptions(c) {
+// 只有支持补充验证的客户端才请求 preferred。旧客户端及补充验证继续使用原来的强验证挑战。
+function loginIntent(input) {
+	return input?.userVerification === 'preferred' ? ['login', 'preferred'] : ['login'];
+}
+
+async function loginOptions(c, input) {
 	const { origin, rpID } = relyingParty(c);
 	await allowLogin(c, 'options');
-	const options = await generateAuthenticationOptions({ rpID, timeout: TTL, userVerification: 'required' });
-	return remember(c, null, origin, ['login'], options);
+	const operation = loginIntent(input);
+	const options = await generateAuthenticationOptions({ rpID, timeout: TTL, userVerification: operation[1] ?? 'required' });
+	return remember(c, null, origin, operation, options);
 }
 
 async function options(c, userId, input) {
@@ -161,10 +167,11 @@ async function options(c, userId, input) {
 
 async function assertion(c, userId, operation, proof) {
 	const { origin, rpID } = relyingParty(c);
-	const { challenge } = await consume(c, userId, origin, operation, proof);
+	const { challenge, approvedBy } = await consume(c, userId, origin, operation, proof);
 	const { response } = proof;
 	if (typeof response.id !== 'string') throw invalid();
 	const login = userId === null;
+	const retry = login && approvedBy != null;
 	const legacy = operation[0] === 'migrate';
 	if (!login) {
 		const allowed = await approvers(c, userId, origin, operation);
@@ -172,17 +179,25 @@ async function assertion(c, userId, operation, proof) {
 	}
 	const table = legacy ? 'api_key_passkey' : 'user_passkey';
 	const row = await c.env.db.prepare(`SELECT p.passkey_id AS passkeyId, p.user_id AS userId,
-		p.public_key AS publicKey, p.counter, p.user_handle AS userHandle FROM ${table} p
+		p.public_key AS publicKey, p.counter, p.user_handle AS userHandle, u.email FROM ${table} p
 		JOIN user u ON u.user_id = p.user_id WHERE p.credential_id = ? AND p.origin = ?
 		AND u.status = 0 AND u.is_del = 0`).bind(response.id, origin).first();
-	if (!row || (!login && row.userId !== userId)) throw invalid();
-	// 无账号登录必须返回可发现凭证的 userHandle，已指定 allowCredentials 时设备可以省略它。
+	if (!row || (!login && row.userId !== userId) || (retry && row.passkeyId !== approvedBy)) throw invalid();
+	// 仅在已限定凭证的补充验证及管理操作中允许设备省略 userHandle。
 	const handle = response.response.userHandle;
-	if ((login || handle != null) && handle !== row.userHandle) throw invalid();
+	if (((login && !retry) || handle != null) && handle !== row.userHandle) throw invalid();
 	const { authenticationInfo } = await verifyResponse(verifyAuthenticationResponse, {
 		response, expectedChallenge: challenge, expectedOrigin: origin, expectedRPID: rpID,
 		credential: { id: response.id, counter: row.counter, publicKey: isoBase64URL.toBuffer(row.publicKey) },
+		requireUserVerification: !login || retry || operation[1] !== 'preferred',
 	});
+	// 先验签再判断当前站长，旧登录凭证也适用。未完成 UV 时不记录成功登录、不签发会话。
+	if (login && row.email === c.env.admin && !authenticationInfo.userVerified) {
+		const options = await generateAuthenticationOptions({
+			rpID, timeout: TTL, userVerification: 'required', allowCredentials: [{ id: response.id }],
+		});
+		return { retryOptions: await remember(c, null, origin, ['login'], options, row.passkeyId) };
+	}
 	const now = Date.now();
 	if (legacy) {
 		// 在同一条写入中验证旧凭证仍有效并移交注册信息，保留认证器内原有的用户标识。
@@ -196,19 +211,22 @@ async function assertion(c, userId, operation, proof) {
 		if (!moved) throw changed();
 		return row;
 	}
+	// last_login_at 用于确认站长关闭密码后仍能登录，普通账号日后也可能成为站长。
+	const verifiedLogin = login && authenticationInfo.userVerified;
 	const updated = await c.env.db.prepare(`UPDATE user_passkey SET counter = ?, last_used_at = ?,
 		last_login_at = coalesce(?, last_login_at)
 		WHERE passkey_id = ? AND user_id = ? AND counter = ?
-		AND EXISTS (SELECT 1 FROM user WHERE user_id = user_passkey.user_id AND status = 0 AND is_del = 0)
+		AND EXISTS (SELECT 1 FROM user WHERE user_id = user_passkey.user_id AND email COLLATE BINARY = ? AND status = 0 AND is_del = 0)
 		AND (? = 0 OR EXISTS (SELECT 1 FROM setting WHERE passkey_login = 0)) RETURNING passkey_id`)
-		.bind(authenticationInfo.newCounter, now, login ? now : null, row.passkeyId, row.userId, row.counter, Number(login)).first();
+		.bind(authenticationInfo.newCounter, now, verifiedLogin ? now : null, row.passkeyId, row.userId, row.counter, row.email, Number(login)).first();
 	if (!updated) throw invalid();
 	return row;
 }
 
 async function login(c, input) {
 	await allowLogin(c, 'verify');
-	return (await assertion(c, null, ['login'], input?.proof)).userId;
+	const { userId, email, retryOptions } = await assertion(c, null, loginIntent(input), input?.proof);
+	return retryOptions ? { retryOptions } : { userId, email };
 }
 
 async function verify(c, userId, action, input) {

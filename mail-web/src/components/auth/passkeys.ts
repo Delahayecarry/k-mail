@@ -2,7 +2,7 @@ import {
   browserSupportsWebAuthn, startAuthentication, startRegistration, WebAuthnError,
   type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser'
-import type { PersonalAction, PersonalPasskey, PersonalPasskeys } from '@/lib/api'
+import type { PersonalAction, PersonalPasskey, PersonalPasskeys, personalPasskeys } from '@/lib/api'
 import type { OAuthProvider } from './oauth'
 import type { Lang } from '@/lib/i18n'
 
@@ -44,6 +44,55 @@ async function promptDevice<T>(lang: Lang, run: () => Promise<T>) {
 export async function authenticatePasskey(lang: Lang, optionsJSON: PublicKeyCredentialRequestOptionsJSON) {
   const response = await promptDevice(lang, () => startAuthentication({ optionsJSON }))
   return response && { challenge: optionsJSON.challenge, response }
+}
+
+// 只记住下次登录是否直接请求用户验证，实际要求由服务端按本次身份判定。
+const LOGIN_UV_KEY = 'kmail:passkey:requireUV'
+
+export function rememberPasskeyVerification(required: boolean) {
+  try {
+    if (required) localStorage.setItem(LOGIN_UV_KEY, '1')
+    else localStorage.removeItem(LOGIN_UV_KEY)
+  } catch { /* 当前浏览器不允许保存偏好 */ }
+}
+
+function loginVerification() {
+  try {
+    if (localStorage.getItem(LOGIN_UV_KEY) === '1') return 'required'
+  } catch { /* 使用默认偏好 */ }
+  return 'preferred'
+}
+
+export async function loginWithPasskey(
+  lang: Lang,
+  api: Pick<typeof personalPasskeys, 'loginOptions' | 'login'>,
+  unchanged: () => boolean,
+  authenticate = authenticatePasskey,
+) {
+  const invalid = () => new Error(lang === 'zh' ? '通行密钥登录失败，请重试。' : 'Passkey sign-in failed. Please try again.')
+  const options = await api.loginOptions(loginVerification())
+  if (!unchanged()) return null
+  const level = options?.userVerification
+  if (level !== 'preferred' && level !== 'required') throw invalid()
+  const proof = await authenticate(lang, options)
+  if (!proof || !unchanged()) return null
+  let result = await api.login(proof, level)
+  if (!unchanged()) return null
+
+  // 首次登录前不知道账号，仅允许服务端针对刚选中的凭证追加一次强验证。
+  if (result && 'retryOptions' in result) {
+    const retry = result.retryOptions
+    if (level !== 'preferred' || retry?.userVerification !== 'required'
+      || !retry.challenge || retry.challenge === proof.challenge
+      || retry.allowCredentials?.length !== 1 || retry.allowCredentials[0]?.id !== proof.response.id) throw invalid()
+    const verified = await authenticate(lang, retry)
+    if (!verified || !unchanged()) return null
+    if (verified.response.id !== proof.response.id) throw invalid()
+    result = await api.login(verified, retry.userVerification)
+    if (!unchanged()) return null
+  }
+  if (!result || !('token' in result) || typeof result.token !== 'string' || !result.token.trim()) throw invalid()
+  return result.token
 }
 
 export async function createPasskey(lang: Lang, optionsJSON: PublicKeyCredentialCreationOptionsJSON) {

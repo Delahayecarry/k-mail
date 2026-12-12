@@ -50,7 +50,7 @@ import {
 } from '@/components/auth/oauth'
 import { GithubIcon, GoogleIcon, OAuthButtons } from '@/components/auth/OAuthButtons'
 import { OAuthBindDialog } from '@/components/auth/OAuthBindDialog'
-import { authenticatePasskey, passkeyAvailability } from '@/components/auth/passkeys'
+import { loginWithPasskey, passkeyAvailability } from '@/components/auth/passkeys'
 
 export interface LoginScreenProps {
   config: WebsiteConfig
@@ -618,12 +618,8 @@ export function LoginScreen({
     const token = localStorage.getItem('token')
     const unchanged = () => token === localStorage.getItem('token')
     try {
-      const options = await personalPasskeys.loginOptions()
-      if (!unchanged()) return
-      const proof = await authenticatePasskey(lang, options)
-      if (!proof || !unchanged()) return
-      const result = await personalPasskeys.login(proof)
-      if (unchanged()) onAuthenticated(result.token)
+      const nextToken = await loginWithPasskey(lang, personalPasskeys, unchanged)
+      if (nextToken && unchanged()) onAuthenticated(nextToken)
     } catch (error) {
       if (unchanged()) toast.error(errMessage(error))
     } finally {

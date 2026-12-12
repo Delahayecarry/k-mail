@@ -30,7 +30,7 @@ export async function verifyResponse(verify, options) {
 	try {
 		const client = decodeClientDataJSON(options.response.response.clientDataJSON);
 		if (client.crossOrigin || client.topOrigin) throw invalidPasskey();
-		const result = await verify({ ...options, requireUserVerification: true });
+		const result = await verify({ requireUserVerification: true, ...options });
 		if (!result.verified) throw invalidPasskey();
 		return result;
 	} catch {

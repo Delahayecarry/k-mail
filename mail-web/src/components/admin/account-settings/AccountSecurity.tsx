@@ -78,7 +78,7 @@ export function AccountSecurity(props: Context) {
     : !canAdd ? (zh ? '管理员已关闭新通行密钥的绑定。' : 'Adding new passkeys is disabled.')
     : full ? (zh ? '已达到绑定上限。' : 'Passkey limit reached.')
     : state === 'ready' ? (zh ? '创建或轮换 API 密钥时需重新验证。建议在另一台设备上添加备用通行密钥。' : 'Verify each time you create or rotate an API key. Keep a backup passkey on another device.')
-    : zh ? '使用指纹、面容、设备 PIN 或安全密钥登录。' : 'Sign in with a fingerprint, face scan, device PIN or security key.'
+    : zh ? '选择通行密钥后，按设备或密码管理器的提示登录。' : 'Choose a passkey and follow the prompts on your device or in your password manager.'
   return <>
     <div className="rc-row">
       <div>

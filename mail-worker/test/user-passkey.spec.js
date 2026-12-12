@@ -50,7 +50,7 @@ async function add(name = 'Phone', ctx = c, auth = { password }, device = authen
 
 async function signIn(device, args, ctx = guest) {
 	const options = await keys.loginOptions(ctx);
-	return keys.login(ctx, { proof: device.assert(options, args) });
+	return (await keys.login(ctx, { proof: device.assert(options, args) })).userId;
 }
 
 it('首次绑定需要重新验证身份，返回个人设备摘要和本人启用的第三方渠道', async () => {
@@ -69,8 +69,58 @@ it('首次绑定需要重新验证身份，返回个人设备摘要和本人启�
 	expect(login.allowCredentials).toBeUndefined();
 	expect(login.userVerification).toBe('required');
 	expect(JSON.stringify(login)).not.toContain(emails[member]);
-	expect(await keys.login(guest, { userId: 1, proof: device.assert(login) })).toBe(member);
+	expect(await keys.login(guest, { userId: 1, proof: device.assert(login) })).toEqual({ userId: member, email: emails[member] });
 	expect((await keys.list(c, member)).list[0].lastUsedAt).toBeGreaterThan(0);
+});
+
+const preferred = { userVerification: 'preferred' };
+
+it('普通登录允许仅确认在场，凭证绑定、管理和强验证挑战不可降级', async () => {
+	const first = await keys.registerOptions(c, member, { name: 'First', password });
+	const unverified = authenticator().register(first, 0x41);
+	await expect(keys.register(c, member, { name: 'First', proof: unverified, ...preferred })).rejects.toMatchObject({ code: 403 });
+	const { device } = await add();
+	const attempt = async flags => keys.login(guest, {
+		...preferred, proof: device.assert(await keys.loginOptions(guest, preferred), { flags, counter: 1 }),
+	});
+	for (const flags of [0, 4]) await expect(attempt(flags)).rejects.toMatchObject({ code: 403 });
+	expect((await attempt(1)).userId).toBe(member);
+	const row = db.prepare('SELECT counter, last_used_at, last_login_at FROM user_passkey').get();
+	expect(row).toMatchObject({ counter: 1, last_login_at: null });
+	expect(row.last_used_at).toBeGreaterThan(0);
+	await expect(attempt(1)).rejects.toMatchObject({ code: 403 });
+
+	const strict = await keys.loginOptions(guest, { userVerification: 'required' });
+	const proof = device.assert(strict, { flags: 1, counter: 2 });
+	await expect(keys.login(guest, { proof, ...preferred })).rejects.toMatchObject({ code: 403 });
+	const manage = await keys.options(c, member, { action: 'password', ...preferred });
+	expect(manage.userVerification).toBe('required');
+	await expect(keys.verify(c, member, 'password', {
+		...preferred, proof: device.assert(manage, { flags: 1, counter: 2 }),
+	})).rejects.toMatchObject({ code: 403 });
+});
+
+it('站长首轮已完成用户验证可直接登录，补充验证只接受原凭证的单次强验证', async () => {
+	const { device } = seedLegacyPasskey(db, 'login');
+	const other = seedLegacyPasskey(db, 'login').device;
+	const begin = async () => {
+		const options = await keys.loginOptions(guest, preferred);
+		const input = { ...preferred, proof: device.assert(options, { flags: 1 }) };
+		const { retryOptions } = await keys.login(guest, input);
+		await expect(keys.login(guest, input)).rejects.toMatchObject({ code: 403 });
+		return retryOptions;
+	};
+	const submit = proof => keys.login(guest, { proof, userVerification: 'required' });
+	const retry = await begin();
+	await expect(submit(other.assert(retry))).rejects.toMatchObject({ code: 403 });
+	await expect(submit(device.assert(retry))).rejects.toMatchObject({ code: 403 });
+	await expect(submit(device.assert(await begin(), { flags: 1 }))).rejects.toMatchObject({ code: 403 });
+	const wrongHandle = device.assert(await begin());
+	wrongHandle.response.response.userHandle = 'wrong';
+	await expect(submit(wrongHandle)).rejects.toMatchObject({ code: 403 });
+	expect(db.prepare('SELECT last_used_at FROM user_passkey').all().every(row => row.last_used_at == null)).toBe(true);
+	const first = await keys.loginOptions(guest, preferred);
+	expect(await keys.login(guest, { ...preferred, proof: device.assert(first) })).toEqual({ userId: 1, email: emails[1] });
 });
 
 it('升级不自动授权已有登录凭证，首次启用必须同时确认站长密码和目标凭证', async () => {

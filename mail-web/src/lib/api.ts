@@ -569,6 +569,8 @@ export type PasskeyUpgrade =
   | { action: 'enable'; passkeyId: string }
 export type SecurityAction = PersonalAction | PasskeyUpgrade | { action: 'disablePassword' | 'deleteAccount' }
 export type AuthenticationProof = { challenge: string; response: AuthenticationResponseJSON }
+type LoginVerification = 'preferred' | 'required'
+type PasskeyLoginResult = { token: string } | { retryOptions: PublicKeyCredentialRequestOptionsJSON }
 export type IdentityCheck =
   | { password: string }
   | { proof: AuthenticationProof }
@@ -576,11 +578,11 @@ export type IdentityCheck =
 
 // 统一使用账户通行密钥。各操作独立获取挑战，只在对应的请求中提交验证结果。
 export const personalPasskeys = {
-  loginOptions: () => request<PublicKeyCredentialRequestOptionsJSON>('/login/passkey/options', {
-    method: 'POST', body: {}, timeout: 15000,
+  loginOptions: (userVerification: LoginVerification) => request<PublicKeyCredentialRequestOptionsJSON>('/login/passkey/options', {
+    method: 'POST', body: { userVerification }, timeout: 15000,
   }),
-  login: (proof: AuthenticationProof) => request<{ token: string }>('/login/passkey', {
-    method: 'POST', body: { proof }, timeout: 30000,
+  login: (proof: AuthenticationProof, userVerification: LoginVerification) => request<PasskeyLoginResult>('/login/passkey', {
+    method: 'POST', body: { proof, userVerification }, timeout: 30000,
   }),
   list: (signal: AbortSignal) => request<PersonalPasskeys>('/my/passkey/list', { signal, timeout: 15000 }),
   options: (action: SecurityAction) => request<PublicKeyCredentialRequestOptionsJSON>('/my/passkey/options', {

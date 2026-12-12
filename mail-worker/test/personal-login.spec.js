@@ -89,6 +89,60 @@ it('匿名登录只按凭证归属建立会话，访问个人接口和退出均�
 	expect((await call('/my/passkey/list', undefined, session)).code).toBe(200);
 });
 
+it('普通用户选择优先验证时仅确认在场即可登录，旧客户端仍须完成用户验证', async () => {
+	await bind();
+	const legacy = await call('/login/passkey/options', {});
+	expect(legacy.data.userVerification).toBe('required');
+	const denied = await call('/login/passkey', { proof: device.assert(legacy.data, { flags: 1 }) });
+	expect(denied.code).toBe(403);
+	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(1);
+
+	const { data } = await call('/login/passkey/options', { userVerification: 'preferred' });
+	expect(data.userVerification).toBe('preferred');
+	expect(data.allowCredentials ?? []).toEqual([]);
+	const login = await call('/login/passkey', {
+		proof: device.assert(data, { flags: 1 }), userVerification: data.userVerification,
+	});
+	expect(login.code).toBe(200);
+	expect(login.data).not.toHaveProperty('retryOptions');
+	expect((await call('/my/passkey/list', undefined, login.data.token)).code).toBe(200);
+	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(2);
+});
+
+it('站长缺少用户验证时仅凭有效签名获取同一凭证的重试请求，验证成功后才建立会话', async () => {
+	await bind();
+	const options = () => call('/login/passkey/options', { userVerification: 'preferred' });
+	const { data: first } = await options();
+	env.admin = email;
+	const invalid = device.assert(first, { flags: 1 });
+	invalid.response.response.signature = device.assert(first).response.response.signature;
+	const denied = await call('/login/passkey', { proof: invalid, userVerification: first.userVerification });
+	expect(denied.code).toBe(403);
+	expect(denied.data?.retryOptions).toBeUndefined();
+
+	const { data } = await options();
+	const pending = await call('/login/passkey', {
+		proof: device.assert(data, { flags: 1 }), userVerification: data.userVerification,
+	});
+	expect(pending.code).toBe(200);
+	expect(pending.data).toEqual({ retryOptions: expect.any(Object) });
+	const { retryOptions } = pending.data;
+	expect(retryOptions.challenge).not.toBe(data.challenge);
+	expect(retryOptions.userVerification).toBe('required');
+	expect(retryOptions.allowCredentials.map(item => item.id)).toEqual([device.credentialId]);
+	const lastLogin = () => db.prepare('SELECT last_login_at FROM user_passkey').get().last_login_at;
+	expect(lastLogin()).toBeNull();
+	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(1);
+
+	const proof = device.assert(retryOptions);
+	delete proof.response.response.userHandle;
+	const login = await call('/login/passkey', { proof, userVerification: retryOptions.userVerification });
+	expect(login.code).toBe(200);
+	expect((await call('/my/passkey/list', undefined, login.data.token)).code).toBe(200);
+	expect(lastLogin()).toBeGreaterThan(0);
+	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(2);
+});
+
 it('密码开关立即阻止密码登录、注册和后台新增，但允许已有凭证登录；关闭通行密钥后密码仍可用', async () => {
 	await bind();
 	db.exec('UPDATE setting SET password_login = 1');

@@ -256,9 +256,10 @@ const loginService = {
 	},
 
 	// 仅接受经 WebAuthn 或已绑定的 OAuth 身份确认的内部用户 ID，签发前重新检查账号。
-	async loginVerifiedUser(c, userId) {
+	async loginVerifiedUser(c, userId, expectedEmail) {
 		const user = await userService.selectByIdIncludeDel(c, userId);
 		checkAccount(user);
+		if (expectedEmail !== undefined && user.email !== expectedEmail) throw new BizError(t('identityMismatch'), 403);
 		return this.issueSession(c, user);
 	},
 
