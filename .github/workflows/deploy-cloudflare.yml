@@ -6,6 +6,7 @@ on:
     paths:
       - "mail-worker/**"
       - "mail-web/**"
+      - "shared/**"
       - "wrangler.toml"
       - ".github/workflows/deploy-cloudflare.yml"
   workflow_dispatch:
@@ -61,6 +62,7 @@ jobs:
       - name: Check frontend types and run unit tests
         run: |
           pnpm --filter mail-web run typecheck
+          pnpm --filter mail-web run test
           pnpm --filter mail-worker run test:unit --silent
 
       - name: 📡 Disable wrangler telemetry

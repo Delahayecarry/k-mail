@@ -1,10 +1,10 @@
 import { lazy, useState, type ComponentType } from 'react'
-import { BarChart3, KeyRound, Mails, Settings2, ShieldCheck, UserCog, Users } from 'lucide-react'
+import { BarChart3, KeyRound, KeySquare, Mails, Settings2, ShieldCheck, UserCog, Users } from 'lucide-react'
 import type { Lang } from '@/lib/i18n'
 import type { AdminPageProps } from './kit'
 import { createPageLoader } from './page-loader'
 
-export type AdminView = 'account' | 'analysis' | 'users' | 'all-email' | 'roles' | 'reg-keys' | 'sys-settings'
+export type AdminView = 'account' | 'analysis' | 'users' | 'all-email' | 'roles' | 'reg-keys' | 'api-keys' | 'sys-settings'
 
 export interface AdminViewDef {
   id: AdminView
@@ -78,6 +78,14 @@ export const ADMIN_VIEWS: AdminViewDef[] = [
     icon: KeyRound,
     label: { zh: '注册码', en: 'Invite Codes' },
     ...page(() => import('./RegKeysPage')),
+  },
+  {
+    id: 'api-keys',
+    perm: '*',
+    group: 'admin',
+    icon: KeySquare,
+    label: { zh: 'API 密钥', en: 'API Keys' },
+    ...page(() => import('./ApiKeysPage')),
   },
   {
     id: 'sys-settings',

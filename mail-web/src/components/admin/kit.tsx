@@ -34,7 +34,7 @@ export function PageShell({
   children,
   bodyClassName,
 }: {
-  title: string
+  title: React.ReactNode
   description?: string
   actions?: React.ReactNode
   /** 标题下方的筛选 / 搜索栏 */

@@ -5,6 +5,7 @@ import securityRateLimit from '../service/security-rate-limit-service';
 import cryptoUtils from '../utils/crypto-utils';
 import { isSecureSecret } from '../utils/secret-policy';
 import mailShareService from '../service/mail-share-service';
+import apiKeyService from '../service/api-key-service';
 import codeBackfillService from '../service/code-backfill-service';
 import translateCacheService from '../service/translate-cache-service';
 import userTelegramService from '../service/user-telegram-service';
@@ -47,6 +48,7 @@ const dbInit = {
 		await this.v4_2DB(c);
 		await this.v4_3DB(c);
 		await this.v4_4DB(c);
+		await apiKeyService.ensure(c);
 		await securityRateLimit.ensure(c);
 		// 历史收件补算验证码：部署时先跑一部分，剩下的交给定时任务
 		try {

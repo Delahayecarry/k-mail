@@ -2,6 +2,10 @@ import type { ActionLink } from '../../../shared/action-link'
 
 const BASE_URL = import.meta.env.VITE_BASE_URL || '/api'
 
+export function getApiBaseUrl() {
+  return new URL(BASE_URL, window.location.origin).href.replace(/\/$/, '')
+}
+
 export interface WebsiteConfig {
   trashRetentionDays?: number
   register: number

@@ -164,6 +164,7 @@ const ADMIN_SQUIRCLE_TONES: Record<AdminView, string> = {
   'all-email': 'bg-gradient-to-b from-[#60A5FA] to-[#2563EB]',
   roles: 'bg-gradient-to-b from-[#F59E0B] to-[#D97706]',
   'reg-keys': 'bg-gradient-to-b from-[#A78BFA] to-[#7C3AED]',
+  'api-keys': 'bg-gradient-to-b from-[#818CF8] to-[#4F46E5]',
   'sys-settings': 'bg-gradient-to-b from-[#748094] to-[#454E5E]',
 }
 

@@ -5,6 +5,7 @@ import KvConst from '../const/kv-const';
 import dayjs from 'dayjs';
 import userService from '../service/user-service';
 import permService from '../service/perm-service';
+import apiKeyService, { API_KEY_PREFIX } from '../service/api-key-service';
 import { t } from '../i18n/i18n'
 import app from '../hono/hono';
 
@@ -117,6 +118,11 @@ const premKey = {
 app.use('*', async (c, next) => {
 
 	const path = c.req.path;
+	const credential = c.req.header(constant.TOKEN_HEADER);
+	if (credential?.startsWith(API_KEY_PREFIX)) {
+		await apiKeyService.authenticate(c, credential);
+		return next();
+	}
 
 	const index = exclude.findIndex(item => {
 		return path.startsWith(item);
@@ -129,17 +135,14 @@ app.use('*', async (c, next) => {
 	if (path.startsWith('/public')) {
 
 		const userPublicToken = await c.env.kv.get(KvConst.PUBLIC_KEY);
-		const publicToken = c.req.header(constant.TOKEN_HEADER);
-		if (publicToken !== userPublicToken) {
+		if (!credential || credential !== userPublicToken) {
 			throw new BizError(t('publicTokenFail'), 401);
 		}
 		return await next();
 	}
 
 
-	const jwt = c.req.header(constant.TOKEN_HEADER);
-
-	const result = await jwtUtils.verifyToken(c, jwt);
+	const result = credential && await jwtUtils.verifyToken(c, credential);
 
 	if (!result || result.gen !== constant.AUTH_GEN) {
 		throw new BizError(t('authExpired'), 401);

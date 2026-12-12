@@ -1,0 +1,959 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>API 密钥 · K-Mail 管理中心 · 交互原型</title>
+<style>
+  :root {
+    color-scheme: light;
+    --fg: #171c29; --secondary: #4d586a; --muted: #707c90;
+    --accent: #4f46e5; --ink: #4b42ca; --tint: #5851ea10; --focus: #5851ea29;
+    --base: #f6f8fc; --paper: #fff; --panel: #ffffffdf; --subtle: #f4f6fb;
+    --line: #18244315; --border: #17234823; --hover: #606f920c;
+    --side: linear-gradient(160deg,#e5edffb3,#edf1fabd); --edge: #ffffff;
+    --green: #087e5b; --green-bg: #10b98117; --red: #cf414d; --red-bg: #ed445b11;
+    --orange: #ab620e; --orange-bg: #f59e0b19; --blue: #2469c0; --blue-bg: #2788ed12;
+    --shade: 0 0 0 .5px var(--line), 0 2px 6px #1c30520a, inset 0 1px var(--edge);
+    --pop: 0 24px 70px -16px #1e2c5545, 0 2px 10px #19223d0a;
+    --mono: ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  :root.dark {
+    color-scheme: dark;
+    --fg: #f2f4fc; --secondary: #c3c9da; --muted: #969eb3;
+    --accent: #6d65f1; --ink: #b9b4ff; --tint: #8d83ff1c; --focus: #9387ff38;
+    --base: #141629; --paper: #24243b; --panel: #212238eb; --subtle: #ffffff0c;
+    --line: #ffffff14; --border: #ffffff26; --hover: #eef1ff0b;
+    --side: linear-gradient(160deg,#2e274d,#1b1c30); --edge: #ffffff0d;
+    --green: #5ce0b4; --green-bg: #15cc941e; --red: #ff8990; --red-bg: #ef55551c;
+    --orange: #ffc271; --orange-bg: #e8a53a1c; --blue: #87bdff; --blue-bg: #4f9afa1c;
+    --pop: 0 24px 70px -16px #050717ae, 0 2px 10px #0002;
+  }
+  * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--border) transparent }
+  body {
+    margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column;
+    background: radial-gradient(ellipse at 0 0,var(--tint),transparent 48%),var(--base);
+    color: var(--fg); font: 13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums;
+  }
+  h1,h2,h3,p,dl,dd,pre { margin: 0 }
+  button, input, select, textarea { font: inherit; color: inherit; min-width: 0 }
+  input, select, textarea { display: block; width: 100%; border: 1px solid var(--border); background: var(--paper); border-radius: 11px; height: 38px; padding: 0 12px; outline: 0 }
+  input::placeholder { color: var(--muted) }
+  button, a { -webkit-tap-highlight-color: transparent }
+  button { padding: 0; border: none; cursor: pointer; background: none; transition: color .15s,background .15s,box-shadow .15s,transform .15s }
+  button:disabled { cursor: default; opacity: .48 }
+  button:active:not(:disabled) { transform: scale(.98) }
+  input:focus,select:focus,textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus) }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+  a,.link { color: var(--ink); text-decoration: none; font-weight: 500 }
+  a:hover,.link:hover { text-decoration: underline }
+  code,.mono,pre { font-family: var(--mono); font-size: 12px; letter-spacing: -.02em }
+  svg { display: inline-block; width: 16px; height: 16px; vertical-align: middle; flex-shrink: 0 }
+  [hidden] { display: none !important }
+  .line,.center,.btn,.square,.tag,.iconbox,.badge,.mode,.choose,.pair { display: inline-flex; align-items: center; gap: 7px }
+  .center,.btn,.square,.tag,.iconbox,.badge,.mode { justify-content: center; white-space: nowrap; flex-shrink: 0 }
+  .pair { width: 100%; justify-content: space-between; gap: 12px }
+  .muted { color: var(--muted); font-size: 12px }
+  .small { font-size: 12px }
+  .semibold { font-weight: 600 }
+  .truncate { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0 }
+  .spacer { flex: 1 }
+  .btn,.square { border-radius: 999px; font-weight: 500; height: 36px; padding: 0 15px; color: var(--secondary) }
+  .square { height: 31px; width: 31px; padding: 0; border-radius: 9px }
+  .btn:hover:not(:disabled),.square:hover { background: var(--hover); color: var(--fg) }
+  .outline { border: 1px solid var(--border); background: var(--panel); color: var(--fg); box-shadow: 0 1px 2px #11182705 }
+  .primary,.btn.primary:hover:not(:disabled) { color: white; background: var(--accent); box-shadow: inset 0 1px 1px #ffffff42,0 4px 12px -4px #5046e585 }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08) }
+  .small-btn { font-size: 12px; height: 30px; padding: 0 11px; gap: 5px }
+  .small-btn svg,.muted svg,.link svg { width: 14px; height: 14px }
+  .danger,.btn.danger:hover { color: #fff; background: #d34450 }
+  .warn,.btn.warn,.menu button.warn { color: var(--red) }
+  .btn.warn:hover,.menu button.warn:hover { background: var(--red-bg); color: var(--red) }
+  .iconbox { width: 36px; height: 36px; border-radius: 12px; color: var(--ink); background: var(--tint); border: 1px solid color-mix(in srgb, currentColor 12%, transparent) }
+  .iconbox svg { height: 18px; width: 18px }
+  .mail { color: var(--blue); background: var(--blue-bg) }
+  .send { color: var(--ink); background: var(--tint) }
+  .invite,.ok { color: var(--green); background: var(--green-bg) }
+  .danger-icon { color: var(--red); background: var(--red-bg) }
+  .neutral { color: var(--muted); background: var(--subtle) }
+  .topbar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 16px; gap: 12px; min-height: 53px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 48%, transparent) }
+  .brand { gap: 9px; font-size: 15px; font-weight: 650; letter-spacing: -.3px }
+  .brand img { border-radius: 9px; box-shadow: 0 4px 12px -3px #367cee75 }
+  .demo { padding: 4px 9px; font-size: 11px; letter-spacing: 0; color: var(--ink); background: var(--tint); border: 1px solid var(--focus); border-radius: 30px; font-weight: 500; gap: 5px }
+  .demo svg { width: 13px; height: 13px }
+  .global { background: var(--panel); box-shadow: var(--shade); padding: 3px; gap: 2px; border-radius: 30px; color: var(--secondary); font-size: 12.5px }
+  .global span { padding: 6px 13px; border-radius: 26px }
+  .global span svg { color: var(--muted); width: 15px; height: 15px }
+  .global .active { color: var(--fg); font-weight: 600; background: color-mix(in srgb,var(--paper) 95%,white); box-shadow: 0 1px 4px #15254419,0 0 0 1px var(--line) }
+  .global .active svg { color: var(--ink) }
+  .right-controls { justify-content: flex-end; gap: 10px }
+  .right-controls .square { border-radius: 50%; background: var(--panel); box-shadow: var(--shade) }
+  .avatar { width: 31px; height: 31px; color: var(--ink); border-radius: 50%; font-size: 13px; font-weight: 600; background: var(--focus) }
+  .shell { display: flex; min-height: 0; flex: 1; margin: 6px 10px 10px; overflow: hidden; border-radius: 18px; border: 1px solid var(--line); box-shadow: var(--shade); background: color-mix(in srgb, var(--paper) 37%,var(--base)) }
+  .sidebar { width: clamp(178px,17vw,228px); flex-shrink: 0; background: var(--side); border-right: 1px solid var(--line); padding: 16px 10px; overflow-y: auto }
+  .sidebar h2 { margin: 0 0 7px 11px; font-size: 11px; color: var(--muted); font-weight: 500; letter-spacing: .05em }
+  .navitem { display: flex; align-items: center; gap: 10px; padding: 0 10px; margin-bottom: 4px; height: 36px; border-radius: 9px; font-weight: 500; color: var(--secondary) }
+  .navitem[aria-current] { background: var(--panel); color: var(--fg); font-weight: 600; box-shadow: var(--shade) }
+  .navitem i { width: 22px; height: 22px; border-radius: 6px; color: white; background: linear-gradient(var(--from),var(--to)); box-shadow: 0 1px 2px #11182729,inset 0 1px #ffffff50,inset 0 -1px #1118271a }
+  .navitem svg { width: 14px; height: 14px }
+  .page { flex: 1; min-width: 0; overflow-y: auto; container: page / inline-size }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 0 28px }
+  .intro { background: color-mix(in srgb,var(--panel) 60%,transparent); border-bottom: 1px solid var(--line) }
+  .intro .wrap { padding-top: 20px; padding-bottom: 19px }
+  h1 { font-size: 18px; line-height: 1.4; font-weight: 650; letter-spacing: -.02em }
+  .heading { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-bottom: 5px }
+  .owner { color: var(--secondary); font-size: 11px; font-weight: 500; background: var(--subtle); border: 1px solid var(--line); border-radius: 7px; padding: 2px 7px; gap: 4px }
+  .owner svg { width: 12px; height: 12px }
+  .intro p { color: var(--muted); font-size: 12.5px }
+  .intro p b { color: var(--secondary); font-weight: 500 }
+  .actions { gap: 9px }
+  .tools { margin: 18px 0 15px; flex-wrap: wrap; gap: 10px }
+  .search { width: clamp(190px,26cqw,295px); position: relative }
+  .search input { height: 35px; font-size: 12.5px; padding-left: 35px; background: var(--panel) }
+  .search svg { position: absolute; left: 12px; top: 10px; width: 15px; height: 15px; color: var(--muted) }
+  .filters { background: var(--subtle); padding: 3px; gap: 3px; border-radius: 11px; border: 1px solid var(--line); max-width: 100%; overflow: auto; scrollbar-width: none }
+  .filters button,.tabs button { font-size: 12px; font-weight: 500; height: 28px; padding: 0 10px; border-radius: 8px; color: var(--secondary); white-space: nowrap; flex-shrink: 0 }
+  .filters button span { margin-left: 6px; color: var(--muted); font-size: 11px }
+  .filters button:hover,.tabs button:hover { color: var(--fg); background: var(--hover) }
+  .filters button[aria-pressed=true],.tabs button[aria-pressed=true] { background: var(--paper); color: var(--fg); box-shadow: 0 1px 4px #15254415,0 0 0 .5px var(--line) }
+  .filters button[aria-pressed=true] span { color: var(--ink); font-weight: 600 }
+  .panel { border: 1px solid var(--line); border-radius: 15px; background: var(--panel); box-shadow: 0 1px 3px #1e2d4b05,inset 0 1px var(--edge) }
+  .list { overflow: hidden }
+  .row { display: grid; grid-template-columns: minmax(182px,1.42fr) 80px minmax(172px,1.18fr) minmax(86px,.78fr) minmax(91px,.8fr) 74px; align-items: center; gap: 14px; padding: 15px 18px; color: var(--secondary); font-size: 12.5px }
+  .row + .row { border-top: 1px solid var(--line) }
+  .row.header { padding-top: 10px; padding-bottom: 10px; font-size: 12px; font-weight: 500; color: var(--muted); background: var(--subtle) }
+  .row:not(.header) { cursor: pointer; transition: background .14s }
+  .row:not(.header):hover { background: var(--hover) }
+  .keyname { display: flex; align-items: center; gap: 10px; min-width: 0; text-align: left }
+  .keyname strong { display: block; font-size: 13px; font-weight: 600; color: var(--fg); margin-bottom: 3px }
+  .keyname:hover strong { color: var(--ink) }
+  .hint { display: block; color: var(--muted); font-size: 11px; white-space: nowrap }
+  .badge { gap: 6px; font-size: 11px; font-weight: 500; border-radius: 20px; padding: 3px 9px }
+  .badge::before { content: ""; height: 6px; width: 6px; border-radius: 50%; background: currentColor; opacity: .9 }
+  .active-key { color: var(--green); background: var(--green-bg) }
+  .paused-key { background: var(--line); color: var(--secondary) }
+  .expired-key { background: var(--orange-bg); color: var(--orange) }
+  .revoked-key { background: var(--red-bg); color: var(--red) }
+  .scopes { container: tags / inline-size; display: flex; align-items: center; gap: 5px }
+  .tag { border-radius: 6px; padding: 2px 7px; color: var(--secondary); font-size: 11.5px; background: var(--subtle); border: 1px solid var(--line) }
+  .tag:first-child { display: block; flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis }
+  .tag.more { color: var(--ink); background: var(--tint); border-color: transparent }
+  .tag.compact { display: none }
+  @container tags (max-width: 188px) {
+    .tag.wide { display: none }
+    .tag.compact { display: inline-flex }
+  }
+  .row-action { display: flex; align-items: center; gap: 5px; justify-content: flex-end }
+  .row-action .square { height: 28px; width: 28px }
+  .row-action .link { font-size: 12.5px; padding: 5px 2px; white-space: nowrap }
+  .times { font-size: 12px }
+  .times strong { color: var(--orange); font-weight: 500 }
+  .times span { display: none }
+  .row.header span:last-child { text-align: right; padding-right: 6px }
+  .note { padding: 12px 3px 0; flex-wrap: wrap; gap: 7px }
+  .empty { padding: 45px 14px; text-align: center; display: grid; justify-items: center; gap: 10px; color: var(--secondary) }
+  .test { padding: 17px 19px; margin: 24px 0 26px; background: linear-gradient(115deg,var(--tint),transparent 50%),var(--panel) }
+  .test h2 { font-size: 14px; font-weight: 600; margin-right: 5px }
+  .test h2 svg { color: var(--ink); width: 17px; height: 17px }
+  .test-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px }
+  .test-grid { display: grid; grid-template-columns: minmax(160px,1fr) minmax(310px,1.7fr) auto; gap: 10px; margin-top: 14px; align-items: end }
+  .test-grid .btn { height: 38px; border-radius: 11px }
+  .choose { display: flex; position: relative; min-width: 0 }
+  .choose select { appearance: none; padding-right: 32px; cursor: pointer; text-overflow: ellipsis }
+  .choose svg { position: absolute; right: 11px; color: var(--muted); pointer-events: none; width: 15px; height: 15px }
+  .result { margin-top: 13px; padding: 11px 13px; border-radius: 10px; font-size: 12px; gap: 10px; line-height: 1.65; flex-wrap: wrap }
+  .result .link { color: inherit; font-size: 12px }
+  .result b { font-weight: 600; padding-right: 8px }
+  .result.fail { color: var(--orange); background: var(--orange-bg) }
+  .menu { position: fixed; z-index: 2; width: 178px; max-height: calc(100dvh - 14px); overflow: auto; border: 1px solid var(--border); box-shadow: var(--pop); background: var(--paper); border-radius: 14px; padding: 5px; animation: enter .15s ease both }
+  .menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border-radius: 9px; text-align: left; color: var(--secondary) }
+  .menu button:hover { background: var(--subtle); color: var(--fg) }
+  .menu svg { width: 15px; height: 15px }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px }
+  dialog { color: var(--fg); width: min(570px,100% - 32px); max-width: none; max-height: calc(100dvh - 32px); padding: 0; border-radius: 22px; border: 1px solid var(--border); background: var(--paper); box-shadow: var(--pop); overflow: hidden }
+  dialog[open] { display: flex; flex-direction: column; animation: enter .17s ease both }
+  dialog::backdrop { background: #0c112858; backdrop-filter: blur(5px) }
+  .dark dialog::backdrop { background: #0203129e }
+  dialog.compact { width: min(430px,100% - 28px) }
+  dialog.detail { width: min(490px,100% - 28px) }
+  /* 各组接口数量不同，固定编辑器上沿，避免切换后模板按钮移到分组标签原来的位置。 */
+  dialog.editor {
+    --editor-max: 720px;
+    max-height: min(var(--editor-max), 100dvh - 32px);
+    margin-block: max(16px, (100dvh - var(--editor-max)) / 2) auto;
+  }
+  .editor .modal-body,.editor .routes { display: flex; flex-direction: column }
+  .editor .modal-body > :not(.routes),.editor .routes > :not(#checks) { flex-shrink: 0 }
+  .editor .routes { min-height: 148px }
+  #checks { overflow-y: auto }
+  @keyframes enter { from { opacity: 0; transform: scale(.985) translateY(4px) } }
+  .modal-head { display: flex; gap: 12px; align-items: flex-start; padding: 21px 22px 17px }
+  .modal-head .iconbox { width: 41px; height: 41px; border-radius: 14px }
+  .modal-head .iconbox svg { width: 20px; height: 20px }
+  .modal-head h2 { font-size: 16px; font-weight: 650; letter-spacing: -.02em; overflow-wrap: anywhere }
+  .modal-head .square { margin: -4px -5px 0 auto; color: var(--muted) }
+  .modal-head p { margin-top: 3px; overflow-wrap: anywhere }
+  .modal-body { padding: 1px 22px 20px; overflow: auto; overscroll-behavior: contain }
+  .modal-foot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); padding: 14px 22px; background: color-mix(in srgb,var(--subtle) 60%,transparent) }
+  .modal-foot .left { margin-right: auto }
+  .form-fields { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(0,1fr); gap: 12px }
+  label.field,.field-title { display: block; font-size: 12.5px; color: var(--secondary); font-weight: 550 }
+  .field input,.field .choose,.field .fixed { margin-top: 6px; font-size: 13px; font-weight: 400; color: var(--fg) }
+  .fixed { background: var(--subtle); border: 1px solid var(--line); padding: 8px 10px; border-radius: 11px }
+  .access-heading { margin: 18px 0 9px; font-size: 12px; color: var(--muted) }
+  .selection-bar { flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--muted) }
+  .selection-bar label { display: inline-flex; align-items: center; gap: 9px; min-height: 24px; color: var(--secondary); cursor: pointer; font-weight: 550 }
+  .selection-bar label:hover { color: var(--ink) }
+  .selection-bar .link:disabled { text-decoration: none }
+  .bulk-tools { gap: 14px; margin-left: auto }
+  .group-bar { padding: 5px 13px; border-bottom: 1px solid var(--line) }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px }
+  .preset { font-size: 12px; line-height: 1.4; border: 1px solid var(--border); color: var(--secondary); border-radius: 18px; padding: 5px 11px; gap: 5px }
+  .preset svg { width: 14px; height: 14px }
+  .preset:hover,.preset[aria-pressed=true] { border-color: color-mix(in srgb,var(--ink) 32%,transparent); background: var(--tint); color: var(--ink) }
+  .routes { overflow: hidden; border-radius: 13px; border: 1px solid var(--border) }
+  .tabs { display: flex; padding: 5px; gap: 3px; background: var(--subtle); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none }
+  .tabs button { flex: 1; padding: 0 7px; min-width: max-content }
+  .tabs button span { color: var(--ink); margin-left: 5px; font-weight: 600 }
+  .tabs button span:empty { display: none }
+  .route { display: flex; align-items: center; gap: 9px; padding: 8px 13px; font-size: 12.5px; color: var(--secondary) }
+  .route + .route { border-top: 1px solid var(--line) }
+  label.route { cursor: pointer; min-height: 39px }
+  label.route:hover { background: var(--hover) }
+  label.route:has(:checked) { background: var(--tint); color: var(--fg); font-weight: 500 }
+  input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); margin: 0; padding: 0; flex-shrink: 0 }
+  .route code { font-size: 11px; color: var(--muted); min-width: 196px; font-weight: 400 }
+  .verb { text-align: center; margin-left: auto; font: 600 10px/18px var(--mono); border-radius: 5px; padding: 0 5px }
+  .delete { color: var(--red); background: var(--red-bg) }
+  .put { color: var(--orange); background: var(--orange-bg) }
+  .scope-caption { display: flex; align-items: flex-start; gap: 6px; margin-top: 12px; font-size: 12px; color: var(--muted) }
+  .scope-caption svg { margin-top: 1px; width: 15px; height: 15px }
+  .scope-caption.elevated { color: var(--orange) }
+  .metadata { border: 1px solid var(--line); padding: 14px; border-radius: 13px; background: var(--subtle); display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px }
+  .metadata dt { font-size: 11.5px; color: var(--muted); margin-bottom: 4px }
+  .metadata dd { overflow-wrap: anywhere; font-size: 12.5px; font-weight: 500 }
+  .manage-actions { padding-top: 13px; display: flex; flex-wrap: wrap; gap: 4px }
+  .confirm { color: var(--secondary); font-size: 13px; line-height: 1.8; overflow-wrap: anywhere }
+  .secret { background: var(--subtle); border-radius: 14px; padding: 13px; border: 1px solid var(--border); margin: 12px 0 14px }
+  .secret textarea { border: none; border-radius: 5px; height: 53px; background: none; padding: 3px; line-height: 1.7; font-size: 13px; resize: none; word-break: break-all }
+  .one-time { color: var(--orange); background: var(--orange-bg); border-radius: 10px; font-size: 12.5px; padding: 11px 13px; display: flex; gap: 8px; align-items: flex-start }
+  .one-time svg { margin-top: 1px }
+  .code { margin: 13px 0; padding: 14px 15px; border-radius: 13px; background: #181d32; color: #e2e9fc; box-shadow: inset 0 1px #ffffff0d }
+  .code .pair { color: #bcc6e4; margin-bottom: 11px; font: 12px var(--mono) }
+  .code button { color: #ecf0fc; padding: 5px 8px; background: #ffffff14; border-radius: 7px; font-size: 12px }
+  .code button:hover { background: #ffffff24 }
+  .code pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75 }
+  .code em { color: #9ddbc5; font-style: normal }
+  .guide-text { font-size: 12.5px; line-height: 1.8; color: var(--secondary) }
+  .guide-text code { color: var(--ink) }
+  #toast { position: fixed; top: 65px; left: 50%; transform: translateX(-50%); z-index: 5; max-width: 90vw; white-space: normal; background: var(--paper); border: 1px solid var(--border); box-shadow: var(--pop); font-size: 13px; padding: 12px 17px; border-radius: 14px; overflow-wrap: anywhere }
+  #toast svg { color: var(--green) }
+  @container page (max-width: 910px) {
+    .wrap { padding-inline: 18px }
+    .row { padding-inline: 13px; gap: 8px; grid-template-columns: minmax(165px,1.42fr) 70px minmax(115px,1fr) 78px 83px 65px }
+    .keyname { gap: 7px }
+    .tools { gap: 8px }
+    .filters button { padding-inline: 8px }
+  }
+  @container page (max-width: 705px) {
+    .intro .pair { align-items: flex-start; flex-wrap: wrap }
+    .intro .wrap { padding-block: 16px }
+    .actions .btn { height: 33px; font-size: 12px; padding-inline: 12px }
+    .row { grid-template-columns: minmax(170px,1.4fr) 74px minmax(93px,1fr) 87px 64px }
+    .row .last { display: none }
+    .filters button { padding-inline: 7px; font-size: 11.5px }
+    .filters button span { margin-left: 4px }
+    .tools { margin-top: 13px }
+  }
+  @container page (max-width: 660px) {
+    .test-grid { grid-template-columns: minmax(0,1fr) auto }
+    .test-grid .choose:nth-child(2) { grid-row: 2; grid-column: 1 / -1 }
+    .test-grid button { grid-column: 2; grid-row: 1 }
+  }
+  @container page (max-width: 590px) {
+    .wrap { padding-inline: 13px }
+    .tools .search,.filters { width: 100% }
+    .filters button { flex: 1; min-width: max-content; padding-inline: 5px }
+    .row.header { display: none }
+    .row { grid-template-columns: minmax(0,1fr) auto 28px; grid-template-areas: "name status actions" "scope scope scope" "last last last"; padding: 14px; gap: 9px 7px }
+    .row:nth-child(2) { border-top: none }
+    .keyname { grid-area: name; gap: 9px }
+    .status { grid-area: status }
+    .row-action { grid-area: actions }
+    .row-action .link { display: none }
+    .scopes { grid-area: scope }
+    .row .last { display: block; grid-area: last; justify-self: start }
+    .expiry { grid-area: last; justify-self: end }
+    .times { font-size: 11.5px; color: var(--muted) }
+    .times span { display: inline }
+    .test { padding: 14px; margin-top: 16px }
+    .test-head { flex-direction: column; align-items: flex-start }
+    .note span:last-child { display: none }
+  }
+  @media(max-width: 930px) {
+    .topbar { grid-template-columns: 1fr auto }
+    .global,.sidebar { display: none }
+    .shell { margin: 6px }
+    .brand::after { content: "管理中心"; color: var(--secondary); font-size: 12.5px; font-weight: 500; margin-left: 4px; border-left: 1px solid var(--border); padding-left: 13px }
+  }
+  @media(max-height: 760px) and (min-width: 620px) {
+    .intro .wrap { padding-block: 12px }
+    .tools { margin: 12px 0 }
+    .row:not(.header) { padding-block: 9px }
+    .note { padding-top: 9px }
+    .test { margin: 12px 0; padding: 12px 15px }
+    .test-grid { margin-top: 11px }
+    .modal-head { padding-block: 16px 13px }
+    .modal-body { padding-bottom: 14px }
+    .modal-foot { padding-block: 12px }
+    .access-heading { margin: 12px 0 7px }
+    .presets { margin-bottom: 10px }
+    label.route { min-height: 34px; padding-block: 5px }
+    .scope-caption { margin-top: 9px }
+  }
+  @media(max-width: 560px) {
+    .topbar { min-height: 51px; padding: 0 12px; gap: 6px }
+    .brand::after,.reset-label { display: none }
+    .right-controls { gap: 7px }
+    .right-controls .btn { padding-inline: 6px }
+    .right-controls .btn svg { width: 16px; height: 16px }
+    .modal-head { padding: 17px 15px 14px; gap: 9px }
+    .modal-head h2 { font-size: 15px }
+    .modal-body { padding-inline: 15px; padding-bottom: 15px }
+    .modal-foot { padding: 12px 15px; gap: 6px }
+    .modal-foot .btn { font-size: 12px; padding-inline: 12px }
+    .form-fields { grid-template-columns: minmax(0,1fr) 105px; gap: 9px }
+    .form-fields input,.form-fields select { padding-left: 9px; font-size: 12px }
+    .preset { padding: 5px 8px; font-size: 11.5px }
+    .preset svg { display: none }
+    .group-bar { padding-inline: 9px }
+    .selection-bar label { gap: 6px }
+    .bulk-tools { gap: 10px }
+    .route { font-size: 12px; padding: 8px 9px; gap: 6px; flex-wrap: wrap }
+    .route code { min-width: 0; font-size: 10px; overflow-wrap: anywhere }
+    .tabs button { font-size: 11px; padding: 0 5px }
+    .metadata { padding: 12px; gap: 10px }
+    .metadata dd { font-size: 12px }
+    .fixed { padding-inline: 5px; font-size: 11px !important }
+    .manage-actions .btn { padding-inline: 7px; font-size: 11.5px }
+  }
+  @media(max-width: 430px) {
+    dialog.editor { --editor-max: 830px }
+    .route code { width: 100%; padding-left: 21px }
+    div.route code { padding-left: 0 }
+    .route { gap: 3px 6px }
+    .test-grid { grid-template-columns: minmax(0,1fr) }
+    .test-grid button { grid-column: 1; grid-row: 3 }
+    .scope-caption { font-size: 11.5px }
+  }
+  @media(max-width: 360px) {
+    .keyname .iconbox { display: none }
+    .times { font-size: 10.5px }
+    .row { padding: 12px 10px }
+  }
+  @media(prefers-reduced-motion: reduce) { *,*::before,*::after { animation: none !important; transition: none !important } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand line">
+    <img width="30" height="30" alt="" src="data:image/webp;base64,UklGRkoCAABXRUJQVlA4ID4CAABQDgCdASpAAEAAPlkkjUUjoiEa+6ZkOAWEsgBOnKCoDyT4APk7tjecisYUBpro5h0NH4YZFgjT5Q0CU34h95DDEAexvccQG5TaZ3ZIA6K6zI2P69YS6Q3xUSqyTstdz7tx5bBe5dvYqt3FgHYhgDIFZvhmy9480ZZ2IAAA/uc0mCIo13O9Hus4ulRkM/6Enyd+TvqqM/xv9+1ofOb8HfoRker4V41fmNpXl9vWu74Sl5vNx46tFfzdgbiHH5mrTArJnQsNCJ1IU58xicYH9QLzoUv3vSPlciU1xz0Os/gRe3fWiIVFCzFUvJBfLAI0io3vHl4cLQGFDMC085efX23Wr1gmVm2xjVTW1NeuSkddNOODv9aiQFmxnoMPlMOJ3cJYln64IRCDrT6O+TPzzU/r38lkHU5OaOAE2AGVeEfzb/T1o+H5HD7r0wx1kTG0kzCa6GSYLiyqj/hkB7nt2WuBgrPnaUr1EUVwpNkifJNbhBipPr3LO8VblYzH/R+V6JBZlc9BCGkTWN2+Rn7YBrF7otUzBXMMgD/k9g84AQTJLn7tjwsvbSCCS4mDCxT6Bo8Wjoc8Pleg7hcgbSgQuoY8V71iX5BDURu2nagVH+Y+pVDXhv3nnEhnnAsDyAZ0uk+sKIUvOa6tz5yNKLw9Dl6zTcn7x7SNzHhftp080PkdOYMn+0MGkGXb070IXUr1SHaGXAKuDyPmM76gaidoP6NZo4LzenwTBCbanMvP7PhHrFq4GZp4zZ8ORKWwgAAA">
+    K-Mail <span class="demo center" title="此页使用模拟数据，刷新后重置">交互原型</span>
+  </div>
+  <div class="global center" aria-label="当前位置">
+    <span class="center"><i data-icon="inbox"></i>邮箱工作台</span>
+    <span class="center active"><i data-icon="chart"></i>管理中心</span>
+    <span class="center"><i data-icon="palette"></i>外观与设置</span>
+  </div>
+  <div class="line right-controls">
+    <button class="btn small-btn" data-do="reset" title="还原示例数据" aria-label="还原示例数据"><i data-icon="reset"></i><span class="reset-label">还原示例</span></button>
+    <button class="square" id="theme" data-do="theme" aria-label="切换深色模式" title="切换深色模式"><i data-icon="moon"></i></button>
+    <span class="avatar center" title="站长 · admin@example.com">A</span>
+  </div>
+</header>
+<main class="shell">
+  <aside class="sidebar" aria-label="管理中心导航示意">
+    <h2>管理中心</h2>
+    <div id="nav"></div>
+  </aside>
+  <section class="page">
+    <div class="intro">
+      <div class="wrap">
+        <div class="pair">
+          <div>
+            <div class="heading"><h1>API 密钥</h1><span class="center owner"><i data-icon="lock"></i>站长专用</span></div>
+            <p>每个应用使用独立的 Token，以 <b>admin@example.com</b> 的身份调用授权接口。</p>
+          </div>
+          <div class="line actions">
+            <button class="btn outline" data-do="guide"><i data-icon="book"></i>接入指南</button>
+            <button class="btn primary" data-do="create"><i data-icon="plus"></i>创建密钥</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="wrap">
+      <div class="pair tools">
+        <label class="search"><i data-icon="search"></i><input type="search" id="search" placeholder="搜索名称或密钥末四位" aria-label="搜索名称或密钥末四位" autocomplete="off"></label>
+        <div class="filters line" id="filters" role="group" aria-label="按状态筛选"></div>
+      </div>
+      <div class="panel list" id="list" aria-label="API 密钥列表"></div>
+      <div class="pair note muted">
+        <span class="line"><i data-icon="shield"></i>完整 Token 只在创建或轮换时显示一次。</span>
+        <span id="count"></span>
+      </div>
+      <section class="test panel" id="test">
+        <div class="test-head"><h2 class="line"><i data-icon="terminal"></i>权限预检</h2>
+          <p class="muted">选择密钥和接口，模拟鉴权结果。不会发送实际请求。</p></div>
+        <div class="test-grid">
+          <label class="choose"><select id="test-key" aria-label="测试密钥"></select><i data-icon="down"></i></label>
+          <label class="choose"><select id="test-route" aria-label="测试接口"></select><i data-icon="down"></i></label>
+          <button class="btn outline" data-do="test"><i data-icon="play"></i>模拟调用</button>
+        </div>
+        <div id="result" class="result" aria-live="polite" hidden></div>
+      </section>
+    </div>
+  </section>
+</main>
+<div class="menu" id="menu" aria-label="密钥操作" hidden></div>
+<dialog id="dialog" aria-labelledby="title"></dialog>
+<div id="toast" class="center" role="status" hidden></div>
+<script>
+'use strict'
+// 独立交互样稿：所有变更只在本页内存中生效。
+const $ = id => document.getElementById(id)
+const escapeHTML = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]))
+const glyphs = {
+  inbox:'M4 5h16l2 9v5H2v-5z M2 14h6l2 3h4l2-3h6',
+  chart:'M4 3v17h17 M9 15v-5 M14 15V5 M19 15v-3',
+  palette:'M12 3a9 9 0 1 0 0 18c2.8 0 1.2-2.7 1.2-4.2 0-3.8 7.8.7 7.8-5.4A8.7 8.7 0 0 0 12 3 M7 12h.5 M9 8h.5 M14 7h.5 M17 10h.5',
+  people:'M3 20v-2a4 4 0 0 1 4-4h5a4 4 0 0 1 4 4v2 M13 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M16 4q5 3 0 6 M18 14q4 1 3 6',
+  mail:'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2 M3 7l9 6 9-6',
+  shield:'M12 2q5 3 8 3v6q0 7-8 11-8-4-8-11V5q3 0 8-3 M8.5 12l2.4 2.5 4.9-5',
+  ticket:'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4z M14 6v1 M14 11v2 M14 17v1',
+  key:'M9.2 11.5a6 6 0 1 1 3.3 3.3L10 17H7.5v2.5H5V22H2v-4z M16 8h.1',
+  sliders:'M4 7h5 M15 7h5 M4 17h9 M19 17h1 M15 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M19 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+  reset:'M3 5v6h6 M3.3 10a9 9 0 1 1 1 6',
+  moon:'M20.8 14A9 9 0 1 1 10 3.2 7.5 7.5 0 0 0 20.8 14Z',
+  sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 M12 1v2 M12 21v2 M1 12h2 M21 12h2 M4 4l1.5 1.5 M18.5 18.5L20 20 M4 20l1.5-1.5 M18.5 5.5L20 4',
+  plus:'M12 5v14 M5 12h14', close:'M6 6l12 12 M6 18L18 6',
+  book:'M12 6v14Q7 17 2 19V4q5-2 10 2 5-4 10-2v15q-5-2-10 1',
+  lock:'M7 10V7a5 5 0 0 1 10 0v3 M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2 M12 15v2',
+  search:'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M16 16l5 5',
+  down:'M6 9l6 6 6-6', right:'M9 6l6 6-6 6',
+  terminal:'M4 5l7 7-7 7 M13 19h8', play:'M6 4v16l14-8z', pause:'M8 5v14 M16 5v14',
+  send:'M21 3L3 10l7.4 3.6L14 21z M10.4 13.6L21 3',
+  check:'M4 12l5 5L20 6', edit:'M3 21l4-1L21 6l-3-3L4 17z M14 7l3 3',
+  copy:'M10 9h9q2 0 2 2v8q0 2-2 2h-9q-2 0-2-2v-8q0-2 2-2 M15 5q0-2-2-2H5q-2 0-2 2v8q0 2 2 2',
+  rotate:'M3 5v5h5 M3.5 10a8.7 8.7 0 0 1 16-3 M21 19v-5h-5 M20.5 14a8.7 8.7 0 0 1-16 3',
+  ban:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M6 6l12 12',
+  info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 11v5 M12 8v-.2',
+  external:'M14 3h7v7 M21 3L10 14 M10 5H5q-2 0-2 2v12q0 2 2 2h12q2 0 2-2v-5',
+  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 6v6l4 2',
+  more:'M5 12h.01 M12 12h.01 M19 12h.01'
+}
+const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="${key==='more'?3.4:1.85}" stroke-linecap="round" stroke-linejoin="round"><path d="${glyphs[key]}"/></svg>`
+document.querySelectorAll('[data-icon]').forEach(el => el.outerHTML = icon(el.dataset.icon))
+$('nav').innerHTML = [
+  ['数据分析','chart','#38bdf8','#0284c7'], ['用户列表','people','#34d399','#059669'],
+  ['全部邮件','mail','#60a5fa','#2563eb'], ['权限控制','shield','#fbbf24','#d97706'],
+  ['注册码','ticket','#a78bfa','#7c3aed'], ['API 密钥','key','#818cf8','#4f46e5'],
+  ['系统设置','sliders','#98a2b4','#535f75']
+].map(([label,g,from,to]) => `<div class="navitem" ${g==='key'?'aria-current="page"':'aria-disabled="true"'}>
+  <i class="center" style="--from:${from};--to:${to}">${icon(g)}</i>${label}${g==='sliders'?'<span class="spacer"></span>'+icon('right'):''}
+</div>`).join('')
+
+// 对照接口文档：登录单独处理。每项权限只对应明确的请求方法和路径。
+const api = {
+  boxes: ['邮箱列表','GET','/account/list','?size=10'],
+  read: ['读取邮件','GET','/email/list','?accountId=1&size=10'],
+  send: ['发送邮件','POST','/email/send',{accountId:1, receiveEmail:['hello@example.com'], subject:'Hello', content:'<p>Hello</p>'}],
+  addBox: ['添加邮箱','POST','/account/add',{email:'hello@example.com'}],
+  delBox: ['删除邮箱','DELETE','/account/delete','?accountId=2'],
+  delMail: ['删除邮件','DELETE','/email/delete','?emailIds=123'],
+  me: ['当前账号信息','GET','/my/loginUserInfo'],
+  users: ['用户列表','GET','/user/list','?num=1&size=10'],
+  addUser: ['添加用户','POST','/user/add',{email:'user@example.com',password:'<用户密码>'}],
+  status: ['启用或禁用用户','PUT','/user/setStatus',{userId:2,status:1}],
+  delUser: ['永久删除用户','DELETE','/user/delete','?userIds=2'],
+  allMail: ['读取全站邮件','GET','/allEmail/list','?type=receive&size=10'],
+  purge: ['永久删除指定邮件','DELETE','/allEmail/delete','?emailIds=123'],
+  invites: ['注册码列表','GET','/regKey/list'],
+  history: ['使用记录','GET','/regKey/history','?regKeyId=1'],
+  addInvite: ['创建注册码','POST','/regKey/add',{code:'<注册码>',roleId:1,count:1,expireTime:'2099-12-30'}],
+  delInvite: ['删除注册码','DELETE','/regKey/delete','?regKeyIds=1']
+}
+const allScopes = Object.keys(api)
+const groups = [
+  ['我的邮箱',['boxes','read','send','addBox','delBox','delMail','me']],
+  ['用户管理',['users','addUser','status','delUser']],
+  ['全站邮件',['allMail','purge']],
+  ['注册码',['invites','history','addInvite','delInvite']]
+]
+const presets = [
+  ['只读邮件','inbox',['boxes','read']], ['仅发信','send',['send']],
+  ['收发邮件','mail',['boxes','read','send']], ['查询注册码','ticket',['invites','history']]
+]
+const day = 86400000
+const statuses = { all:'全部',active:'可用',paused:'已停用',expired:'已过期',revoked:'已撤销' }
+function status(key) {
+  if (key.revokedAt) return 'revoked'
+  if (key.expiry && key.expiry <= Date.now()) return 'expired'
+  return key.paused ? 'paused' : 'active'
+}
+function badge(key) {
+  const s = status(key)
+  return `<span class="badge ${s}-key">${statuses[s]}</span>`
+}
+const pad = n => String(n).padStart(2,'0')
+function date(ts, withTime=false) {
+  if (!ts) return '长期有效'
+  const d = new Date(ts)
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`+(withTime?` ${pad(d.getHours())}:${pad(d.getMinutes())}`:'')
+}
+function lastUsed(ts) {
+  if (!ts) return '从未使用'
+  const minutes = Math.floor((Date.now()-ts)/60000)
+  return minutes<1?'刚刚':minutes<60?`${minutes} 分钟前`:minutes<1440?`${Math.floor(minutes/60)} 小时前`:date(ts)
+}
+function expiryText(key) {
+  if (key.revokedAt) return '—'
+  const left = Math.ceil((key.expiry - Date.now())/day)
+  if (left>0 && left<=7) return `<strong>${left} 天后到期</strong>`
+  return date(key.expiry)
+}
+function tile(key) {
+  const [name,tone] = key.scopes.includes('send') ? ['send','send']
+    : key.scopes.some(scope=>groups[3][1].includes(scope)) ? ['ticket','invite']
+    : key.scopes.includes('users') ? ['people','mail'] : ['inbox','mail']
+  return `<span class="iconbox ${status(key)==='active'?tone:'neutral'}">${icon(name)}</span>`
+}
+const byId = id => keys.find(k=>k.id===Number(id))
+let keys, nextId, filter, draft, toastTimer
+function reset() {
+  const now = Date.now()
+  const fixture = (id,name,hint,scopes,age,remaining,minutes,paused=false) => ({
+    id,name,hint:`km_demo_${hint}`,scopes,created:now-age*day,expiry:remaining==null?null:now+remaining*day,
+    used:minutes==null?null:now-minutes*60000,paused,revokedAt:null
+  })
+  keys = [
+    fixture(1,'收件箱归档','62af…8b21',['boxes','read'],4,26,2),
+    fixture(2,'订单通知服务','e7b1…4ac9',['send'],14,null,38),
+    fixture(3,'邀请码助手','a563…47de',['invites','history','addInvite'],27,3,180),
+    fixture(4,'用户同步脚本','f284…a50f',['users','addUser'],38,52,7200,true),
+    fixture(5,'本地开发测试','ac42…1f74',['me','boxes','read','send'],40,-10,null)
+  ]
+  nextId=6
+  clearFilters()
+  renderTest(1,'read')
+  document.querySelector('.page').scrollTop=0
+}
+function clearFilters() {
+  filter='all'
+  $('search').value=''
+  renderList()
+}
+function renderList() {
+  $('filters').innerHTML=Object.entries(statuses).map(([id,label])=>{
+    const count = id==='all'?keys.length:keys.filter(k=>status(k)===id).length
+    return `<button data-do="filter" data-id="${id}" aria-pressed="${filter===id}">${label}<span>${count}</span></button>`
+  }).join('')
+  const query = $('search').value.trim().toLowerCase()
+  const visible = keys.filter(k=>(filter==='all'||status(k)===filter) && `${k.name} ${k.hint}`.toLowerCase().includes(query))
+  $('count').textContent=`显示 ${visible.length} / ${keys.length} 把密钥`
+  if (!visible.length) {
+    $('list').innerHTML=`<div class="empty"><span class="iconbox">${icon('search')}</span><b>没有匹配的密钥</b><button class="link" data-do="clear">清除筛选</button></div>`
+    return
+  }
+  $('list').innerHTML=`<div class="row header"><span>密钥名称</span><span>状态</span><span>接口权限</span><span class="last">最近使用</span><span>有效期至</span><span>操作</span></div>`+
+    visible.map(k=>{
+      const name=escapeHTML(k.name), all=k.scopes.map(id=>api[id][0])
+      const fullGroup=groups.find(([,ids])=>ids.length===k.scopes.length&&ids.every(id=>k.scopes.includes(id)))
+      const labels=all.length===allScopes.length?['全部接口']:fullGroup?[`${fullGroup[0]} · 全部`]:all
+      const tags=labels.slice(0,2).map((text,i)=>`<span class="tag ${i&&labels.length>2?'wide':''}">${text}</span>`).join('')
+      const more=labels.length>2?`<span class="tag more wide">+${labels.length-2}</span><span class="tag more compact">+${labels.length-1}</span>`:''
+      return `<div class="row" data-do="detail" data-id="${k.id}">
+        <button class="keyname" aria-label="查看 ${name} 的详情" title="${name}">${tile(k)}
+          <span class="truncate"><strong class="truncate">${name}</strong><code class="hint">${k.hint}</code></span>
+        </button>
+        <div class="status">${badge(k)}</div>
+        <div class="scopes" title="${all.join('、')}">${tags}${more}</div>
+        <div class="times last" title="${k.used?date(k.used,true):'从未使用'}"><span>最近使用：</span>${lastUsed(k.used)}</div>
+        <div class="times expiry" title="${k.revokedAt?'已撤销':date(k.expiry,true)}"><span>${!k.revokedAt&&k.expiry&&k.expiry-Date.now()>7*day?'到期：':''}</span>${expiryText(k)}</div>
+        <div class="row-action">
+          <button class="link" data-do="detail" data-id="${k.id}">详情</button>
+          <button class="square" data-do="menu" data-id="${k.id}" aria-label="管理 ${name}" title="更多操作" aria-expanded="false">${icon('more')}</button>
+        </div>
+      </div>`
+    }).join('')
+}
+function notify(text) {
+  clearTimeout(toastTimer)
+  $('toast').innerHTML=icon('check')+escapeHTML(text)
+  $('toast').hidden=false
+  toastTimer=setTimeout(()=>$('toast').hidden=true,2600)
+}
+function closeMenu() {
+  $('menu').hidden=true
+  document.querySelector('[data-do=menu][aria-expanded=true]')?.setAttribute('aria-expanded','false')
+}
+function openMenu(key,button) {
+  const expanded=button.getAttribute('aria-expanded')==='true'
+  closeMenu()
+  if(expanded) return
+  const menu=$('menu')
+  const act=(action,glyph,text)=>`<button data-do="${action}" data-id="${key.id}" class="${action==='revoke'?'warn':''}">${icon(glyph)}${text}</button>`
+  const s=status(key), editable=s==='active'||s==='paused'
+  menu.innerHTML=act('detail','key','密钥详情')+act('preview','terminal','权限预检')+
+    (editable?act('edit','edit','编辑名称与权限'):'')+act('clone','copy','按此配置新建')+
+    (editable?'<hr>'+act('toggle',key.paused?'play':'pause',key.paused?'启用密钥':'停用密钥'):'')+
+    (s==='active'?act('rotate','rotate','轮换密钥'):'')+
+    (s!=='revoked'?'<hr>'+act('revoke','ban','永久撤销'):'')
+  button.setAttribute('aria-expanded','true')
+  menu.hidden=false
+  const r=button.getBoundingClientRect(), h=menu.offsetHeight
+  menu.style.left=Math.max(8,r.right-menu.offsetWidth)+'px'
+  menu.style.top=Math.max(6, r.bottom+h+10<innerHeight?r.bottom+4:r.top-h-4)+'px'
+  menu.querySelector('button').focus({preventScroll:true})
+}
+const dlg=$('dialog')
+function show({title,description,glyph='key',tone='',body,foot,kind=''}) {
+  $('toast').hidden=true
+  dlg.className=kind
+  dlg.innerHTML=`<div class="modal-head"><span class="iconbox ${tone}">${icon(glyph)}</span>
+    <div><h2 id="title">${escapeHTML(title)}</h2><p class="muted">${description}</p></div>
+    <button class="square" aria-label="关闭" data-do="close">${icon('close')}</button></div>
+    <div class="modal-body">${body}</div><div class="modal-foot">${foot}</div>`
+  if (!dlg.open) dlg.showModal()
+  dlg.querySelector('[autofocus],.modal-foot .primary')?.focus({preventScroll:true})
+}
+dlg.addEventListener('close',()=>{ dlg.replaceChildren(); draft=null })
+dlg.addEventListener('click',e=>{
+  if(e.target!==dlg) return
+  const r=dlg.getBoundingClientRect()
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) dlg.close()
+})
+function routeLine(id,checked) {
+  const [name,method,path]=api[id]
+  const tag=checked===undefined?'div':'label'
+  const tone={GET:'ok',POST:'mail',PUT:'put',DELETE:'delete'}[method]
+  return `<${tag} class="route">${tag==='label'?`<input type="checkbox" value="${id}" ${checked?'checked':''}>`:''}
+    ${name}<span class="verb ${tone}">${method}</span><code>/api${path}</code></${tag}>`
+}
+function details(key) {
+  const s=status(key), editable=s==='active'||s==='paused'
+  const meta=(label,value)=>`<div><dt>${label}</dt><dd>${value}</dd></div>`
+  show({
+    title:key.name,description:`<span class="line">${badge(key)} <code>${key.hint}</code></span>`,kind:'detail',
+    body:`<dl class="metadata">
+      ${meta('归属账号','admin@example.com')}${meta('创建时间',date(key.created,true))}
+      ${meta('最近使用',key.used?date(key.used,true):'从未使用')}
+      ${key.revokedAt?meta('撤销时间',date(key.revokedAt,true)):meta('有效期至',date(key.expiry,true))}
+    </dl>
+    <div class="pair access-heading"><b class="field-title">接口权限 · ${key.scopes.length} 项</b>
+      <button class="link line" data-do="preview" data-id="${key.id}">${icon('terminal')}权限预检</button>
+    </div>
+    <div class="routes">${key.scopes.map(id=>routeLine(id)).join('')}</div>
+    <div class="manage-actions">
+      ${editable?`<button class="btn small-btn" data-do="toggle" data-id="${key.id}">${icon(key.paused?'play':'pause')}${key.paused?'启用密钥':'停用密钥'}</button>`:''}
+      ${s==='active'?`<button class="btn small-btn" data-do="rotate" data-id="${key.id}">${icon('rotate')}轮换密钥</button>`:''}
+      ${s!=='revoked'?`<button class="btn small-btn warn" data-do="revoke" data-id="${key.id}">${icon('ban')}永久撤销</button>`:''}
+    </div>`,
+    foot:`<button class="btn" data-do="close">关闭</button><button class="btn ${editable?'outline':'primary'}" data-do="clone" data-id="${key.id}">按此新建</button>
+      ${editable?`<button class="btn primary" data-do="edit" data-id="${key.id}">编辑名称与权限</button>`:''}`
+  })
+}
+function editor(source,edit=false,preflight=false) {
+  const selected=source?source.scopes:presets[0][2]
+  const focus=preflight?$('test-route').value:selected[0]
+  draft={key:edit?source:null, group:groups.findIndex(([,ids])=>ids.includes(focus)), scopes:new Set(selected),preflight}
+  const initial=source?(edit?source.name:source.name.slice(0,35)+' 副本'):''
+  show({
+    title:edit?'编辑 API 密钥':'创建 API 密钥',glyph:edit?'edit':'key',kind:'editor',
+    description:'归属账号：站长 · admin@example.com',
+    body:`<div class="form-fields">
+      <label class="field">密钥名称<input id="name" autofocus autocomplete="off" maxlength="40" placeholder="例如：订单通知服务" value="${escapeHTML(initial)}"></label>
+      <label class="field">${edit?'有效期至':'有效期'}
+        ${edit?`<div class="fixed">${date(source.expiry)}</div>`:`<span class="choose"><select id="ttl">
+        <option value="7">7 天</option><option value="30" selected>30 天</option><option value="90">90 天</option>
+        <option value="365">365 天</option><option value="0">长期有效</option></select>${icon('down')}</span>`}
+      </label>
+    </div>
+    <div class="pair access-heading selection-bar">
+      <span class="line"><span class="field-title">接口权限</span><span id="selected" aria-live="polite"></span></span>
+      <span class="line bulk-tools">
+        <label><input type="checkbox" id="select-all" aria-describedby="selected">全选所有接口</label>
+        <button class="link" id="clear-all">清空全部</button>
+      </span>
+    </div>
+    <div class="presets" id="presets" role="group" aria-label="权限模板">
+      ${presets.map(([title,g],i)=>`<button class="center preset" data-do="preset" data-id="${i}" title="用「${title}」模板替换当前选择">${icon(g)}${title}</button>`).join('')}
+    </div>
+    <div class="routes">
+      <div class="tabs" id="group" role="group" aria-label="接口分组">
+        ${groups.map(([title],i)=>`<button data-do="group" data-id="${i}">${title}<span></span></button>`).join('')}
+      </div>
+      <div class="pair selection-bar group-bar">
+        <span class="line"><label><input type="checkbox" id="select-group" aria-describedby="group-selected">全选本组</label>
+          <span id="group-selected"></span></span>
+        <button class="link" id="clear-group">清空本组</button>
+      </div>
+      <div id="checks"></div>
+    </div>
+    <div id="scope-caption" class="scope-caption"></div>`,
+    foot:`<button class="btn" data-do="close">取消</button>
+      <button class="btn primary" id="save" data-do="save">${icon(edit?'check':'key')}${edit?'保存修改':'创建密钥'}</button>`
+  })
+  $('name').addEventListener('input',validateDraft)
+  $('name').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing) $('save').click()})
+  $('select-all').onchange=e=>selectScopes(allScopes,e.target.checked)
+  $('select-group').onchange=e=>selectScopes(groups[draft.group][1],e.target.checked)
+  $('clear-all').onclick=()=>selectScopes(allScopes,false)
+  $('clear-group').onclick=()=>selectScopes(groups[draft.group][1],false)
+  $('checks').addEventListener('change',e=>{
+    if(e.target.checked) draft.scopes.add(e.target.value)
+    else draft.scopes.delete(e.target.value)
+    updateSelection()
+  })
+  renderPermissions()
+  $('name').focus()
+}
+function validateDraft() {
+  $('save').disabled=!$('name').value.trim()||!draft.scopes.size
+}
+function selectScopes(ids,checked) {
+  for(const id of ids) {
+    if(checked) draft.scopes.add(id)
+    else draft.scopes.delete(id)
+  }
+  renderPermissions()
+}
+function syncBulkControls(scope,count,total) {
+  const box=$(`select-${scope}`)
+  box.checked=count===total
+  box.indeterminate=count>0 && count<total
+  $(`clear-${scope}`).disabled=count===0
+  $(scope==='all'?'selected':'group-selected').textContent=`已选 ${count} / ${total} 项`
+}
+function renderPermissions() {
+  $('checks').innerHTML=groups[draft.group][1].map(id=>routeLine(id,draft.scopes.has(id))).join('')
+  $('checks').scrollTop=0
+  updateSelection()
+}
+function updateSelection() {
+  const scopes=draft.scopes
+  const hasAdmin=[...scopes].some(id=>!groups[0][1].includes(id))
+  syncBulkControls('all',scopes.size,allScopes.length)
+  presets.forEach(([, ,ids],i)=>{
+    const on=ids.length===scopes.size&&ids.every(id=>scopes.has(id))
+    $('presets').children[i].setAttribute('aria-pressed',String(on))
+  })
+  groups.forEach(([,ids],i)=>{
+    const count=ids.filter(id=>scopes.has(id)).length
+    const button=$('group').children[i]
+    button.setAttribute('aria-pressed',String(i===draft.group))
+    button.querySelector('span').textContent=count||''
+    if(i===draft.group) syncBulkControls('group',count,ids.length)
+  })
+  $('scope-caption').classList.toggle('elevated',hasAdmin)
+  $('scope-caption').innerHTML=icon('shield')+(hasAdmin?'已选择站点管理接口，授权范围涉及其他用户。':'只能调用勾选的接口，不能用此密钥签发其他密钥。')
+  validateDraft()
+}
+function save() {
+  if(!draft||$('save').disabled) return
+  const name=$('name').value.trim(), scopes=[...draft.scopes]
+  if(draft.key) {
+    const {key,preflight}=draft
+    Object.assign(key,{name,scopes})
+    dlg.close()
+    if(preflight) {
+      renderList()
+      renderTest(key.id,$('test-route').value)
+      test()
+    } else {
+      clearFilters()
+      renderTest(key.id,scopes[0])
+    }
+    notify('名称与权限已更新')
+    return
+  }
+  const days=Number($('ttl').value), now=Date.now()
+  const key={id:nextId++,name,scopes,created:now,expiry:days?now+days*day:null,used:null,paused:false,revokedAt:null}
+  keys.unshift(key)
+  issue(key,false)
+}
+function issue(key,rotated) {
+  const bytes=crypto.getRandomValues(new Uint8Array(20))
+  const token='km_demo_'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')
+  key.hint=token.slice(0,12)+'…'+token.slice(-4)
+  key.used=null
+  clearFilters()
+  if(!rotated) document.querySelector('.page').scrollTop=0
+  renderTest(key.id,key.scopes[0])
+  show({
+    title:rotated?'密钥已轮换':'密钥已创建',glyph:'check',tone:'ok',
+    description:`${escapeHTML(key.name)} · ${key.scopes.length} 项权限 · ${key.expiry?date(key.expiry)+' 到期':'长期有效'}`,
+    body:`<div class="one-time">${icon('lock')}<span>${rotated?'原 Token 已失效。':''}完整 Token 只显示一次，请在关闭前复制并保存。</span></div>
+      <div class="secret"><div class="pair"><b class="field-title">API Token</b>
+        <button class="btn small-btn primary" data-do="copy" data-id="token">${icon('copy')}复制 Token</button></div>
+        <textarea class="mono" aria-label="示例 Token" id="token" readonly spellcheck="false">${token}</textarea>
+      </div>
+      <p class="muted">这是交互原型生成的示例密钥，仅供演示。正式接入时，请直接将 Token 填入 <code>Authorization</code> 请求头。</p>`,
+    foot:`<button class="btn" data-do="preview" data-id="${key.id}">${icon('terminal')}去预检权限</button>
+      <button class="btn primary" data-do="close">完成</button>`
+  })
+  $('token').addEventListener('focus',e=>e.target.select())
+}
+function confirmAction(key,action) {
+  const revoke=action==='revoke'
+  show({
+    title:revoke?'永久撤销这把密钥？':'轮换这把密钥？',glyph:revoke?'ban':'rotate',tone:revoke?'danger-icon':'',
+    description:`${escapeHTML(key.name)} · <code>${key.hint}</code>`,kind:'compact',
+    body:`<p class="confirm">${revoke?'使用这把密钥的应用将立即失去访问权限。撤销后不能恢复，列表中会保留记录。':'系统将生成新的 Token，旧 Token 立即失效。名称、权限和到期时间不变，请同步更新接入程序。'}</p>`,
+    foot:`<button autofocus class="btn" data-do="close">取消</button>
+      <button class="btn ${revoke?'danger':'primary'}" data-do="confirm-${action}" data-id="${key.id}">${revoke?'永久撤销':'确认轮换'}</button>`
+  })
+}
+function changeState(key,action) {
+  if(dlg.open) dlg.close()
+  if(action==='toggle') key.paused=!key.paused
+  else key.revokedAt=Date.now()
+  renderList()
+  renderTest(key.id,$('test-route').value)
+  notify(`已${key.revokedAt?'撤销':key.paused?'停用':'启用'}「${key.name}」`)
+}
+function routeOptions() {
+  return groups.map(([title,ids])=>`<optgroup label="${title}">${ids.map(id=>{
+    const [name,method,path]=api[id]
+    return `<option value="${id}">${method} /api${path}　${name}</option>`
+  }).join('')}</optgroup>`).join('')
+}
+function renderTest(id,scope) {
+  $('test-key').innerHTML=keys.map(k=>`<option value="${k.id}">${escapeHTML(k.name)} · ${statuses[status(k)]}</option>`).join('')
+  $('test-key').value=String(id)
+  $('test-route').innerHTML=routeOptions()
+  $('test-route').value=scope
+  $('result').hidden=true
+}
+function preview(key) {
+  if(dlg.open) dlg.close()
+  renderTest(key.id,key.scopes[0])
+  $('test').scrollIntoView({block:'center'})
+  $('test-route').focus({preventScroll:true})
+}
+function test() {
+  const key=byId($('test-key').value), route=$('test-route').value, s=status(key)
+  const granted=key.scopes.includes(route)
+  let code=200, message=`允许调用「${api[route][0]}」`, cta='<button class="link" data-do="guide">查看请求示例</button>'
+  if(s!=='active') {
+    code=401
+    message=`密钥${statuses[s]}，无法使用。`
+    cta=`<button class="link" data-do="detail" data-id="${key.id}">查看密钥</button>`
+  } else if(!granted) {
+    code=403
+    message=`未授权「${api[route][0]}」接口。`
+    cta=`<button class="link" data-do="adjust" data-id="${key.id}">编辑权限</button>`
+  } else {
+    key.used=Date.now()
+    renderList()
+  }
+  $('result').className='pair result '+(code===200?'ok':'fail')
+  $('result').hidden=false
+  $('result').innerHTML=`<span class="line">${icon(code===200?'check':'info')}<span><b class="mono">code: ${code}</b>${message}</span></span>${cta}`
+  $('result').scrollIntoView({block:'nearest'})
+}
+function guide() {
+  show({
+    title:'接入指南',description:'使用 API 密钥直接调用已授权的接口。',glyph:'book',
+    body:`<p class="guide-text">把密钥放在请求头 <code>Authorization</code> 中，<b>不加 Bearer 前缀</b>。以下示例从环境变量 <code>KMAIL_TOKEN</code> 读取密钥，请将 <code>mail.example.com</code> 替换为你的站点地址。</p>
+      <label class="choose" style="margin-top:16px"><select id="guide-route" aria-label="查看接口示例">${routeOptions()}</select>${icon('down')}</label>
+      <div class="code"><div class="pair"><span>cURL</span><button class="line" data-do="copy" data-id="curl">${icon('copy')}复制示例</button></div>
+        <pre id="curl"></pre></div>
+      <p class="muted">响应中的 code：200 成功，401 密钥不可用，403 接口未授权。可在页面底部的「权限预检」中试用。</p>`,
+    foot:`<a class="link line small left" target="_blank" rel="noopener noreferrer" href="https://docs.skymail.ink/api/api-doc.html">查看接口文档${icon('external')}</a>
+      <button class="btn primary" data-do="close">知道了</button>`
+  })
+  const update=()=>{
+    const [,method,path,data]=api[$('guide-route').value]
+    const url='https://mail.example.com/api'+path+(typeof data==='string'?data:'')
+    const parts=[`curl -X ${method} '${url}'`, '-H "Authorization: $KMAIL_TOKEN"']
+    if(data&&typeof data==='object') parts.push(`-H 'Content-Type: application/json'`,`-d '${JSON.stringify(data)}'`)
+    $('curl').innerHTML=escapeHTML(parts.join(' \\\n  ')).replace('$KMAIL_TOKEN','<em>$KMAIL_TOKEN</em>')
+  }
+  $('guide-route').value=$('test-route').value
+  $('guide-route').onchange=update
+  update()
+}
+async function copy(id,btn) {
+  const el=$(id), text=el.value||el.textContent
+  const select=()=>{
+    if(el.select) { el.focus(); el.select() }
+    else { const range=document.createRange(); range.selectNodeContents(el); window.getSelection().removeAllRanges(); window.getSelection().addRange(range) }
+  }
+  let success=false
+  try { await navigator.clipboard.writeText(text); success=true }
+  catch { select(); try { success=document.execCommand('copy') } catch {} }
+  const original=btn.innerHTML
+  btn.innerHTML=success?icon('check')+'已复制':'请手动复制'
+  btn.disabled=true
+  setTimeout(()=>{btn.innerHTML=original;btn.disabled=false},1500)
+}
+function setTheme(dark) {
+  document.documentElement.classList.toggle('dark',dark)
+  $('theme').innerHTML=icon(dark?'sun':'moon')
+  $('theme').title=dark?'切换浅色模式':'切换深色模式'
+  $('theme').setAttribute('aria-label',$('theme').title)
+}
+$('search').oninput=renderList
+$('test-key').onchange=$('test-route').onchange=()=>$('result').hidden=true
+document.querySelector('.page').addEventListener('scroll',closeMenu)
+window.addEventListener('resize',closeMenu)
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!$('menu').hidden) {
+    document.querySelector('[data-do=menu][aria-expanded=true]')?.focus()
+    closeMenu()
+  }
+  if(e.key==='/'&&!dlg.open&&!e.target.closest('input,select,textarea')) {
+    e.preventDefault()
+    $('search').focus()
+  }
+})
+document.addEventListener('click',e=>{
+  const target=e.target.closest('[data-do]')
+  const action=target?.dataset.do, id=target?.dataset.id, key=byId(id)
+  if(action!=='menu') closeMenu()
+  switch(action) {
+    case 'theme': setTheme(!document.documentElement.classList.contains('dark')); break
+    case 'reset': reset(); notify('已还原示例数据'); break
+    case 'filter': filter=id; renderList(); break
+    case 'clear': clearFilters(); break
+    case 'close': dlg.close(); break
+    case 'menu': openMenu(key,target); break
+    case 'detail': details(key); break
+    case 'create': editor(); break
+    case 'clone': editor(key); break
+    case 'edit': editor(key,true); break
+    case 'adjust': editor(key,true,true); break
+    case 'save': save(); break
+    case 'group': draft.group=Number(id); renderPermissions(); break
+    case 'preset':
+      draft.scopes=new Set(presets[id][2])
+      draft.group=groups.findIndex(([,ids])=>ids.includes(presets[id][2][0]))
+      renderPermissions()
+      break
+    case 'revoke': case 'rotate': confirmAction(key,action); break
+    case 'confirm-rotate': issue(key,true); break
+    case 'toggle': case 'confirm-revoke': changeState(key,action); break
+    case 'copy': copy(id,target); break
+    case 'test': test(); break
+    case 'guide': guide(); break
+    case 'preview': preview(key); break
+  }
+})
+setTheme(false)
+reset()
+</script>
+</body>
+</html>

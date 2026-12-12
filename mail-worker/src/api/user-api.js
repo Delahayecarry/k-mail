@@ -3,9 +3,20 @@ import userService from '../service/user-service';
 import result from '../model/result';
 import userContext from '../security/user-context';
 import accountService from '../service/account-service';
+import BizError from '../error/biz-error';
+import { t } from '../i18n/i18n';
+
+// 站长密钥不能禁用或删除签发账号（批量操作也一样）。
+function protectOwner(c, ids) {
+	if (c.get('apiKeyScopes') && ids.map(Number).includes(userContext.getUserId(c))) {
+		throw new BizError(t('unauthorized'), 403);
+	}
+}
 
 app.delete('/user/delete', async (c) => {
-	await userService.physicsDelete(c, c.req.query());
+	const params = c.req.query();
+	protectOwner(c, (params.userIds || '').split(','));
+	await userService.physicsDelete(c, params);
 	return c.json(result.ok());
 });
 
@@ -15,7 +26,9 @@ app.put('/user/setPwd', async (c) => {
 });
 
 app.put('/user/setStatus', async (c) => {
-	await userService.setStatus(c, await c.req.json());
+	const params = await c.req.json();
+	protectOwner(c, [params.userId]);
+	await userService.setStatus(c, params);
 	return c.json(result.ok());
 });
 
@@ -30,7 +43,10 @@ app.get('/user/list', async (c) => {
 });
 
 app.post('/user/add', async (c) => {
-	await userService.add(c, await c.req.json());
+	const params = await c.req.json();
+	// 文档中的添加用户接口创建默认身份的用户，不附带分配角色的权限。
+	if (c.get('apiKeyScopes') && params.type !== undefined) throw new BizError(t('unauthorized'), 403);
+	await userService.add(c, params);
 	return c.json(result.ok());
 });
 

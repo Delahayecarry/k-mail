@@ -5,6 +5,7 @@ import userContext from '../security/user-context';
 
 app.get('/my/loginUserInfo', async (c) => {
 	const user = await userService.loginUserInfo(c, userContext.getUserId(c));
+	if (c.get('apiKeyScopes')) user.permKeys = c.get('apiKeyScopes');
 	return c.json(result.ok(user));
 });
 

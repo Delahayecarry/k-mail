@@ -165,6 +165,7 @@ const DICT = {
     password: '登录密码',
     passwordHint: '修改后其他设备上的登录会话将自动失效',
     changePwd: '修改密码',
+    currentPwd: '当前密码',
     newPwd: '新密码',
     confirmPwd: '确认新密码',
     emptyPwd: '请输入新密码',
@@ -271,6 +272,7 @@ const DICT = {
     password: 'Password',
     passwordHint: 'Other signed-in devices will be logged out after changing password',
     changePwd: 'Change Password',
+    currentPwd: 'Current password',
     newPwd: 'New password',
     confirmPwd: 'Confirm new password',
     emptyPwd: 'Please enter a new password',
@@ -370,14 +372,14 @@ export default function AccountSettingsPage({
     }
   }
 
-  async function savePassword() {
+  async function savePassword(currentPassword?: string) {
     if (savingPwd) return
     if (!pwd) return void toast.error(tt('emptyPwd'))
     if (pwd.length < 6) return void toast.error(tt('pwdLength'))
     if (pwd !== pwd2) return void toast.error(tt('pwdMismatch'))
     setSavingPwd(true)
     try {
-      await http.put('/my/resetPassword', { password: pwd })
+      await http.put('/my/resetPassword', { password: pwd, currentPassword })
       toast.success(tt('saved'))
       setPwdOpen(false)
       setPwd('')
@@ -1191,16 +1193,22 @@ export default function AccountSettingsPage({
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault()
-            void savePassword()
+            const current = new FormData(e.currentTarget).get('currentPassword')
+            void savePassword(typeof current === 'string' ? current : undefined)
           }}
         >
+          {hasPerm('*') && (
+            <Field label={tt('currentPwd')}>
+              <Input name="currentPassword" type="password" required autoComplete="current-password" autoFocus />
+            </Field>
+          )}
           <Field label={tt('newPwd')}>
             <Input
               type="password"
               value={pwd}
               onChange={(e) => setPwd(e.target.value)}
               autoComplete="new-password"
-              autoFocus
+              autoFocus={!hasPerm('*')}
             />
           </Field>
           <Field label={tt('confirmPwd')}>

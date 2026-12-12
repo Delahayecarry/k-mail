@@ -722,7 +722,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
 
   const renderMenuItems = (row: UserRow) => {
     const items: ReactNode[] = []
-    if (canSetPwd)
+    if (canSetPwd && row.type !== 0)
       items.push(
         <DropdownItem key="pwd" onSelect={() => openSetPwd(row)}>
           <Fingerprint className="h-4 w-4 text-fg-3" />

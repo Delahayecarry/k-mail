@@ -64,6 +64,7 @@ export function Modal({
   icon,
   children,
   maxWidth = 'max-w-md',
+  anchorHeight,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -72,6 +73,8 @@ export function Modal({
   icon?: React.ReactNode
   children: React.ReactNode
   maxWidth?: string
+  /** 使用固定的参考高度定位上沿，切换不等高的选项页时控件不会上下移动。 */
+  anchorHeight?: number
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -90,9 +93,11 @@ export function Modal({
             <Dialog.Content
               forceMount
               className={cn(
-                'fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 focus:outline-none',
+                'fixed left-1/2 z-50 w-[calc(100%-2rem)] -translate-x-1/2 focus:outline-none',
+                !anchorHeight && 'top-1/2 -translate-y-1/2',
                 maxWidth
               )}
+              style={anchorHeight ? { top: `max(1rem, 50dvh - ${anchorHeight / 2}px)` } : undefined}
             >
               <motion.div
                 initial={{ opacity: 0, scale: 0.97, y: 8 }}
@@ -101,6 +106,7 @@ export function Modal({
                 transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.85 }}
                 // 内容超出屏幕高度时在弹窗内滚动（小屏、软键盘弹起时）
                 className="rc-frosted-popover relative max-h-[calc(100dvh-2rem)] overflow-y-auto overflow-x-hidden overscroll-contain rounded-[22px] p-4 sm:p-5"
+                style={anchorHeight ? { maxHeight: `min(${anchorHeight}px, 100dvh - 2rem)` } : undefined}
               >
                 <div className="mb-4 flex items-start justify-between gap-4 sm:mb-5">
                   <div className="flex min-w-0 items-start gap-3">

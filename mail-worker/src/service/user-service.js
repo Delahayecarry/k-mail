@@ -2,7 +2,7 @@ import BizError from '../error/biz-error';
 import accountService from './account-service';
 import orm from '../entity/orm';
 import user from '../entity/user';
-import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { emailConst, isDel, roleConst, settingConst, userConst } from '../const/entity-const';
 import kvConst from '../const/kv-const';
 import KvConst from '../const/kv-const';
@@ -21,6 +21,10 @@ import oauthService from "./oauth-service";
 import settingService from './setting-service';
 import starService from './star-service';
 import userContext from '../security/user-context';
+import securityRateLimit from './security-rate-limit-service';
+
+// 用户列表也可单独授权给接入程序，查询时就排除密码摘要和盐。
+const { password, salt, ...userListFields } = getTableColumns(user);
 
 const userService = {
 
@@ -72,12 +76,28 @@ const userService = {
 		return { password: hash, salt };
 	},
 
+	async verifyOwnerPassword(c, userId, password) {
+		if (!c.env.admin || userContext.getUserId(c) !== userId) throw new BizError(t('unauthorized'), 403);
+		await securityRateLimit.loginCredentials(c, c.env.admin);
+		const row = await this.selectById(c, userId);
+		if (!row || row.email !== c.env.admin || row.status !== userConst.status.NORMAL ||
+			!await cryptoUtils.verifyPassword(password, row.salt, row.password)) {
+			throw new BizError(t('IncorrectPwd'), 403);
+		}
+		await securityRateLimit.loginSuccess(c, c.env.admin);
+	},
+
 	async resetPassword(c, params, userId) {
 
 		const { password } = params;
 
 		if (password.length < 6) {
 			throw new BizError(t('pwdMinLength'));
+		}
+		// 首次绑定 Passkey 要验证站长密码，不能仅凭会话先改掉该密码。
+		const target = await this.selectByIdIncludeDel(c, userId);
+		if (target && target.email === c.env.admin) {
+			await this.verifyOwnerPassword(c, target.userId, params.currentPassword);
 		}
 		const { salt, hash } = await cryptoUtils.hashPassword(password);
 		await orm(c).update(user).set({ password: hash, salt: salt }).where(eq(user.userId, userId)).run();
@@ -187,7 +207,7 @@ const userService = {
 
 
 		const query = orm(c).select({
-			...user,
+			...userListFields,
 			username: oauth.username,
 			trustLevel: oauth.trustLevel,
 			avatar: oauth.avatar,
