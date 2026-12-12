@@ -15,7 +15,12 @@ function protectOwner(c, ids) {
 
 app.delete('/user/delete', async (c) => {
 	const params = c.req.query();
-	protectOwner(c, (params.userIds || '').split(','));
+	// 站长本人只能走带通行密钥确认的账户注销，不允许从管理列表或批量操作删除。
+	const ids = (params.userIds || '').split(',').map(Number);
+	if (c.env.admin && await c.env.db.prepare(`SELECT 1 FROM user WHERE email COLLATE BINARY = ?
+		AND user_id IN (SELECT value FROM json_each(?))`).bind(c.env.admin, JSON.stringify(ids)).first()) {
+		throw new BizError(t('ownerDeleteFromProfile'), 403);
+	}
 	await userService.physicsDelete(c, params);
 	return c.json(result.ok());
 });

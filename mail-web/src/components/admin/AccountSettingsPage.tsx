@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { http } from '@/lib/api'
+import { http, personalPasskeys } from '@/lib/api'
 import { DEFAULT_THEME_MODE, useTheme, type ThemeMode } from '@/lib/theme'
 import {
   ACCENT_SWATCHES,
@@ -45,6 +45,7 @@ import { PageSkeleton } from './PageBoundary'
 import { TelegramIcon } from './account-settings/TelegramIcon'
 import { MaterialArtwork } from '@/components/AppearancePopover'
 import { AccountSecurity } from './account-settings/AccountSecurity'
+import { useOwnerApproval } from './owner-passkey'
 import { Badge, Switch, pick, useConfirm, type AdminPageProps } from './kit'
 
 type StudioSection = 'appearance' | 'reading' | 'profile' | 'telegram'
@@ -171,6 +172,7 @@ const DICT = {
     deleteConfirmTitle: '确定要注销账户吗？',
     deleteConfirmDesc: '此操作不可撤销，账户下的所有邮箱与邮件都会被永久删除。',
     deleteBtn: '确认注销',
+    verifyDelete: '验证通行密钥并注销',
     deleted: '账户已注销',
   },
   en: {
@@ -269,6 +271,7 @@ const DICT = {
     deleteConfirmTitle: 'Delete your account?',
     deleteConfirmDesc: 'This cannot be undone. All mailboxes and messages under this account will be deleted.',
     deleteBtn: 'Delete',
+    verifyDelete: 'Verify with passkey and delete',
     deleted: 'Account deleted',
   },
 }
@@ -288,6 +291,8 @@ export default function AccountSettingsPage({
   const { mode, isDark, setMode, applyColorTheme } = useTheme()
   const uiPrefs = useUiPreferences()
   const { confirm, confirmElement } = useConfirm(lang)
+  const approve = useOwnerApproval(lang)
+  const [deletingAccount, setDeletingAccount] = useState(false)
 
   // 个人绑定看「Telegram 推送」权限；机器人 Token 与全站推送只有能改系统设置的管理员可见
   const canBindTelegram = hasPerm('my:telegram')
@@ -351,20 +356,33 @@ export default function AccountSettingsPage({
   }
 
   async function deleteAccount() {
+    if (deletingAccount) return
+    const owner = hasPerm('*')
+    const token = localStorage.getItem('token')
     const ok = await confirm({
       title: tt('deleteConfirmTitle'),
       description: tt('deleteConfirmDesc'),
-      confirmText: tt('deleteBtn'),
+      confirmText: tt(owner ? 'verifyDelete' : 'deleteBtn'),
       danger: true,
     })
-    if (!ok) return
+    if (!ok || token !== localStorage.getItem('token')) return
+    setDeletingAccount(true)
     try {
-      await http.delete('/my/delete')
+      if (owner) {
+        const proof = await approve({ action: 'deleteAccount' })
+        if (!proof) return
+        await personalPasskeys.deleteAccount(proof)
+      } else {
+        await http.delete('/my/delete')
+      }
+      if (token !== localStorage.getItem('token')) return
       toast.success(tt('deleted'))
       localStorage.removeItem('token')
       onLogout()
     } catch (err: any) {
       toast.error(err?.message || 'Failed')
+    } finally {
+      setDeletingAccount(false)
     }
   }
 
@@ -1096,8 +1114,8 @@ export default function AccountSettingsPage({
                           </div>
                           <p className="mt-0.5 text-[12px] text-fg-3">{tt('deleteHint')}</p>
                         </div>
-                        <Button variant="danger" size="sm" onClick={deleteAccount}>
-                          <Trash2 className="h-3.5 w-3.5" />
+                        <Button variant="danger" size="sm" onClick={deleteAccount} disabled={deletingAccount}>
+                          {deletingAccount ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
                           {tt('deleteAccount')}
                         </Button>
                       </div>

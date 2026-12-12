@@ -6,11 +6,11 @@ import setting from '../src/entity/setting';
 import settingService, { ensureSettingColumns } from '../src/service/setting-service';
 import userPasskeys from '../src/service/user-passkey-service';
 import verifyRecordService from '../src/service/verify-record-service';
+import { localD1, origin, seedLegacyPasskey } from './passkey-fixture';
 
-const origin = 'https://mail.example.com';
 const owner = { userId: 1, email: 'owner@example.com' };
 const defaults = { passkeyLogin: 0, passkeyRegister: 0, passkeyMax: 10, passwordLogin: 0 };
-let db, c, kv;
+let db, c, kv, approver;
 
 beforeEach(() => {
 	db = new DatabaseSync(':memory:');
@@ -22,24 +22,15 @@ beforeEach(() => {
 		CREATE TABLE user (user_id INTEGER PRIMARY KEY, email TEXT, password TEXT, is_del INTEGER DEFAULT 0, status INTEGER DEFAULT 0);
 		INSERT INTO user(user_id,email) VALUES (1,'owner@example.com');
 		CREATE TABLE oauth (user_id INTEGER, platform TEXT, oauth_user_id TEXT);`);
-	const prepare = (sql, args = []) => ({
-		bind: (...values) => prepare(sql, values),
-		run: async () => ({ success: true, meta: db.prepare(sql).run(...args) }),
-		all: async () => ({ results: db.prepare(sql).all(...args) }),
-		first: async () => db.prepare(sql).get(...args) ?? null,
-		raw: async () => {
-			const query = db.prepare(sql);
-			query.setReturnArrays(true);
-			return query.all(...args);
-		},
-	});
+	approver = null;
+	const d1 = localD1(db);
 	kv = new Map([[KvConst.SETTING, JSON.stringify({ emailPrefixFilter: '', resendTokens: {} })]]);
 	c = {
-		req: { url: origin + '/api/setting/set', header: key => key === 'Origin' ? origin : undefined },
+		req: { url: origin + '/api/setting/set', header: key => ({ Origin: origin, Authorization: 'owner-session' })[key] },
 		get: key => key === 'user' ? owner : undefined,
 		env: {
 			admin: owner.email, domain: ['example.com'],
-			db: { prepare: vi.fn(prepare), batch: statements => Promise.all(statements.map(s => s.run())) },
+			db: { ...d1, prepare: vi.fn(d1.prepare) },
 			kv: {
 				get: async (key, opts) => opts?.type === 'json' ? JSON.parse(kv.get(key) ?? null) : kv.get(key),
 				put: async (key, value) => kv.set(key, value),
@@ -54,15 +45,22 @@ afterEach(() => {
 	db.close();
 });
 
-const save = params => settingService.set(c, params);
+async function confirmDisable() {
+	return approver.assert(await userPasskeys.options(c, owner.userId, { action: 'disablePassword' }));
+}
+const save = async params => {
+	if (params.passwordLogin === 1 && approver) params = { ...params, proof: await confirmDisable() };
+	return settingService.set(c, params);
+};
 const policy = () => settingService.loginPolicy(c);
 
 async function addPasskey(userId, lastLogin = Date.now(), site = origin) {
 	await userPasskeys.ensure(c);
-	db.prepare(`INSERT INTO user_passkey
-		(passkey_id, user_id, name, origin, user_handle, credential_id, public_key, counter, created_at, last_used_at, last_login_at)
-		VALUES (?, ?, 'Device', ?, 'handle', ?, 'key', 0, 1, 10, ?)`)
-		.run(crypto.randomUUID(), userId, site, crypto.randomUUID(), lastLogin);
+	const { device, passkeyId } = seedLegacyPasskey(db, 'login', { userId, site });
+	const privileged = userId === owner.userId;
+	db.prepare('UPDATE user_passkey SET owner_email = ?, last_login_at = ? WHERE passkey_id = ?')
+		.run(privileged ? owner.email : null, lastLogin, passkeyId);
+	if (privileged && site === origin) approver = device;
 }
 
 it('旧 KV 与旧 D1 默认开启三项功能，网站配置、管理查询与登录策略保持一致', async () => {
@@ -99,7 +97,7 @@ it('切换登录策略不会把缓存里过期的发件配置覆盖到 D1', asyn
 	expect(JSON.parse(db.prepare('SELECT resend_tokens FROM setting').get().resend_tokens)).toEqual(tokens);
 });
 
-it('只有正常站长的个人会话能修改密码登录，需在相同来源用过个人通行密钥登录', async () => {
+it('站长关闭密码登录需在相同来源成功登录过，且必须重新验证凭证', async () => {
 	for (const get of [
 		key => key === 'user' ? { userId: 2, email: 'user@example.com' } : undefined,
 		key => key === 'user' ? owner : ['settings'],
@@ -107,7 +105,7 @@ it('只有正常站长的个人会话能修改密码登录，需在相同来源�
 	]) {
 		await expect(settingService.set({ ...c, get }, { passwordLogin: 0 })).rejects.toMatchObject({ code: 403 });
 	}
-	await expect(save({ passwordLogin: 1 })).rejects.toMatchObject({ code: 409 });
+	await expect(save({ passwordLogin: 1 })).rejects.toMatchObject({ code: 403 });
 	await addPasskey(1, null);
 	await addPasskey(1, 123, 'https://another.example.com');
 	await expect(save({ passwordLogin: 1 })).rejects.toMatchObject({ code: 409 });
@@ -116,6 +114,19 @@ it('只有正常站长的个人会话能修改密码登录，需在相同来源�
 	await save({ passwordLogin: 1 });
 	expect(await settingService.websiteConfig(c)).toMatchObject({ ...defaults, passwordLogin: 1 });
 	await save({ passwordLogin: 0 });
+	expect(await policy()).toEqual(defaults);
+});
+
+it('登录会话、其他操作的签名与已使用的签名都不能关闭密码登录', async () => {
+	await addPasskey(1);
+	const disable = proof => settingService.set(c, { passwordLogin: 1, proof });
+	await expect(disable()).rejects.toMatchObject({ code: 403 });
+	const other = approver.assert(await userPasskeys.options(c, 1, { action: 'deleteAccount' }));
+	await expect(disable(other)).rejects.toMatchObject({ code: 403 });
+	const proof = await confirmDisable();
+	await disable(proof);
+	await save({ passwordLogin: 0 });
+	await expect(disable(proof)).rejects.toMatchObject({ code: 403 });
 	expect(await policy()).toEqual(defaults);
 });
 
@@ -139,7 +150,8 @@ it('保留所有正常账号的登录入口，第三方登录必须已绑定且�
 	db.exec("INSERT INTO oauth VALUES(2,'github','77')");
 	await save({ githubSwitch: 0, githubClientId: 'sample', githubClientSecret: '' });
 	await expect(save({ passwordLogin: 1 })).rejects.toMatchObject({ code: 409 });
-	await save({ passwordLogin: 1, githubClientSecret: 'configured' });
+	await save({ githubClientSecret: 'configured' });
+	await save({ passwordLogin: 1 });
 	await expect(save({ githubSwitch: 1 })).rejects.toMatchObject({ code: 409 });
 	await expect(save({ githubClientId: '   ' })).rejects.toMatchObject({ code: 409 });
 	expect(await settingService.websiteConfig(c)).toMatchObject({ githubSwitch: 0, githubClientId: 'sample', passwordLogin: 1 });

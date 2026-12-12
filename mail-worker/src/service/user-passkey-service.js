@@ -10,64 +10,14 @@ import {
 	TTL, ALGORITHMS, deviceName, relyingParty, verifyResponse, wrongOrigin,
 	invalidPasskey as invalid, passkeyChanged as changed,
 } from '../utils/passkey-utils';
-import apiKeyService from './api-key-service';
+import userService from './user-service';
+import { ensure } from './user-passkey-schema';
 import securityRateLimit from './security-rate-limit-service';
-import settingService, { ensureSettingColumns } from './setting-service';
+import settingService from './setting-service';
 import { verifyPersonalIdentity } from './personal-identity-service';
 
-const ready = new WeakMap();
-const schema = [
-	`CREATE TABLE IF NOT EXISTS user_passkey (
-		passkey_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL,
-		origin TEXT NOT NULL, user_handle TEXT NOT NULL, credential_id TEXT NOT NULL UNIQUE,
-		public_key TEXT NOT NULL, counter INTEGER NOT NULL, created_at INTEGER NOT NULL,
-		last_used_at INTEGER, last_login_at INTEGER
-	)`,
-	'CREATE INDEX IF NOT EXISTS idx_user_passkey_owner ON user_passkey(user_id, created_at)',
-	`CREATE TABLE IF NOT EXISTS user_passkey_challenge (
-		challenge TEXT PRIMARY KEY, user_id INTEGER, binding TEXT NOT NULL, expires_at INTEGER NOT NULL,
-		user_handle TEXT, approved_by TEXT
-	)`,
-	'CREATE INDEX IF NOT EXISTS idx_user_passkey_expiry ON user_passkey_challenge(expires_at)',
-	'CREATE INDEX IF NOT EXISTS idx_user_passkey_session ON user_passkey_challenge(user_id) WHERE user_id IS NOT NULL',
-	`CREATE TRIGGER IF NOT EXISTS user_passkey_reset AFTER UPDATE OF password, email, is_del, status ON user BEGIN
-		DELETE FROM user_passkey_challenge WHERE user_id = OLD.user_id;
-	END`,
-	`CREATE TRIGGER IF NOT EXISTS user_passkey_delete AFTER DELETE ON user BEGIN
-		DELETE FROM user_passkey_challenge WHERE user_id = OLD.user_id;
-		DELETE FROM user_passkey WHERE user_id = OLD.user_id;
-	END`,
-	// 关闭后即使很快重新开启，也不再接受之前发出的登录或绑定请求。
-	`CREATE TRIGGER IF NOT EXISTS user_passkey_policy AFTER UPDATE OF passkey_login, passkey_register ON setting
-		WHEN NEW.passkey_login <> OLD.passkey_login OR NEW.passkey_register <> OLD.passkey_register BEGIN
-		DELETE FROM user_passkey_challenge WHERE (NEW.passkey_login = 1 AND user_id IS NULL)
-			OR (NEW.passkey_register = 1 AND user_handle IS NOT NULL);
-	END`,
-	// 两种通行密钥共用 RP ID，双向检查由数据库在插入时原子执行。
-	`CREATE TRIGGER IF NOT EXISTS user_passkey_distinct BEFORE INSERT ON user_passkey
-		WHEN EXISTS (SELECT 1 FROM api_key_passkey WHERE credential_id = NEW.credential_id)
-		BEGIN SELECT RAISE(IGNORE); END`,
-	`CREATE TRIGGER IF NOT EXISTS api_key_passkey_distinct BEFORE INSERT ON api_key_passkey
-		WHEN EXISTS (SELECT 1 FROM user_passkey WHERE credential_id = NEW.credential_id)
-		BEGIN SELECT RAISE(IGNORE); END`,
-];
-
-async function ensure(c) {
-	const db = c.env.db;
-	if (!ready.has(db)) {
-		const pending = ensureSettingColumns(db)
-			.then(() => apiKeyService.ensure(c))
-			.then(() => db.batch(schema.map(sql => db.prepare(sql))))
-			.catch(error => {
-				ready.delete(db);
-				throw error;
-			});
-		ready.set(db, pending);
-	}
-	await ready.get(db);
-}
-
 const disabled = () => new BizError(t('personalPasskeyDisabled'), 403);
+const required = () => new BizError(t('passkeyRequired'), 428);
 const last = () => new BizError(t('personalPasskeyLast'), 409);
 
 async function identity(c, userId) {
@@ -77,7 +27,7 @@ async function identity(c, userId) {
 	const row = await c.env.db.prepare(`SELECT email FROM user WHERE user_id = ?
 		AND email COLLATE BINARY = ? AND status = 0 AND is_del = 0`).bind(userId, user.email).first();
 	if (!row) throw invalid();
-	return row;
+	return !!c.env.admin && row.email === c.env.admin;
 }
 
 function target(input) {
@@ -88,7 +38,13 @@ function target(input) {
 function intent(action, input) {
 	switch (action) {
 		case 'add': return [action, deviceName(input)];
+		case 'migrate':
+		case 'enable':
 		case 'remove': return [action, target(input)];
+		case 'create': return [action, input.name, input.scopes, input.days];
+		case 'rotate': return [action, input.keyId, input.version];
+		case 'deleteAccount':
+		case 'disablePassword':
 		case 'password': return [action];
 		default: throw invalid();
 	}
@@ -98,7 +54,7 @@ function intent(action, input) {
 async function binding(c, userId, origin, operation) {
 	const token = userId == null ? null : c.req.header(constant.TOKEN_HEADER);
 	if (userId != null && !token) throw invalid();
-	const value = JSON.stringify([token, origin, operation]);
+	const value = JSON.stringify(['unified-v1', token, origin, operation]);
 	return isoBase64URL.fromBuffer(await toHash(new TextEncoder().encode(value)));
 }
 
@@ -126,11 +82,17 @@ async function consume(c, userId, origin, operation, proof) {
 }
 
 async function list(c, userId) {
-	await identity(c, userId);
+	const owner = await identity(c, userId);
 	const db = c.env.db;
+	const fields = 'passkey_id AS passkeyId, name, origin, created_at AS createdAt, last_used_at AS lastUsedAt';
+	const query = owner
+		? db.prepare(`SELECT ${fields}, last_login_at AS lastLoginAt,
+			CASE WHEN owner_email = ? THEN 'owner' ELSE 'login' END AS scope FROM user_passkey WHERE user_id = ?
+			UNION ALL SELECT ${fields}, NULL, 'legacy' FROM api_key_passkey WHERE user_id = ?
+			ORDER BY createdAt, passkeyId`).bind(c.env.admin, userId, userId)
+		: db.prepare(`SELECT ${fields} FROM user_passkey WHERE user_id = ? ORDER BY created_at, passkey_id`).bind(userId);
 	const [keys, linked] = await db.batch([
-		db.prepare(`SELECT passkey_id AS passkeyId, name, origin, created_at AS createdAt, last_used_at AS lastUsedAt
-			FROM user_passkey WHERE user_id = ? ORDER BY created_at, passkey_id`).bind(userId),
+		query,
 		db.prepare(`SELECT DISTINCT o.platform FROM oauth o JOIN setting s
 			WHERE o.user_id = ? AND length(o.oauth_user_id) > 0 AND ((o.platform = 'github' AND s.github_switch = 0)
 				OR (o.platform = 'linuxdo' AND s.linuxdo_switch = 0)
@@ -139,11 +101,38 @@ async function list(c, userId) {
 	return { list: keys.results, providers: linked.results.map(row => row.platform) };
 }
 
-async function credentials(c, userId, origin) {
+async function credentials(c, userId, owner) {
 	const { results } = await c.env.db.prepare(`SELECT credential_id AS id, passkey_id AS passkeyId,
-		origin, user_handle AS userHandle FROM user_passkey WHERE user_id = ?`).bind(userId).all();
-	if (results.some(row => row.origin !== origin)) throw wrongOrigin();
+		origin, user_handle AS userHandle, owner_email AS ownerEmail, 0 AS legacy FROM user_passkey WHERE user_id = ?
+		UNION ALL SELECT credential_id, passkey_id, origin, user_handle, NULL, 1
+		FROM api_key_passkey WHERE user_id = ? AND ? = 1 ORDER BY legacy, passkeyId`)
+		.bind(userId, userId, Number(owner)).all();
 	return results;
+}
+
+// 返回允许确认本次操作的凭证。生成挑战和提交签名时均重新检查，不能依赖浏览器的选择列表。
+async function approvers(c, userId, origin, operation) {
+	const owner = await identity(c, userId);
+	const [action, id] = operation;
+	if (!owner && !['add', 'remove', 'password'].includes(action)) throw invalid();
+	const keys = await credentials(c, userId, owner);
+	let allowed = keys;
+	if (owner) {
+		allowed = keys.filter(key => key.ownerEmail === c.env.admin);
+		if (action === 'migrate') {
+			allowed = keys.filter(key => key.legacy && key.passkeyId === id);
+		} else if (action === 'enable') {
+			if (!keys.some(k => !k.legacy && k.passkeyId === id && k.ownerEmail !== c.env.admin && k.origin === origin)) throw changed();
+			// 无既有授权来源时，必须用待启用的旧登录凭证和当前站长密码共同验证。
+			if (!allowed.length && !keys.some(k => k.legacy)) allowed = keys.filter(k => k.passkeyId === id);
+		}
+		if (!allowed.length) throw required();
+	}
+	allowed = allowed.filter(key => action !== 'remove' || key.passkeyId !== id);
+	if (!allowed.length) throw new BizError(t(owner ? 'passkeyLast' : 'personalPasskeyOther'), 403);
+	const sameSite = allowed.filter(key => key.origin === origin);
+	if (!sameSite.length) throw wrongOrigin();
+	return sameSite;
 }
 
 async function allowLogin(c, step) {
@@ -162,11 +151,8 @@ async function loginOptions(c) {
 async function options(c, userId, input) {
 	const { origin, rpID } = relyingParty(c);
 	const operation = intent(input?.action, input);
-	await identity(c, userId);
+	const allowed = await approvers(c, userId, origin, operation);
 	await securityRateLimit.consume(c, 'passkey-verify', String(userId), 60, 60);
-	const keys = await credentials(c, userId, origin);
-	const allowed = keys.filter(key => input.action !== 'remove' || key.passkeyId !== input.passkeyId);
-	if (!allowed.length) throw new BizError(t('personalPasskeyOther'), 403);
 	const options = await generateAuthenticationOptions({
 		rpID, timeout: TTL, userVerification: 'required', allowCredentials: allowed.map(({ id }) => ({ id })),
 	});
@@ -178,14 +164,18 @@ async function assertion(c, userId, operation, proof) {
 	const { challenge } = await consume(c, userId, origin, operation, proof);
 	const { response } = proof;
 	if (typeof response.id !== 'string') throw invalid();
+	const login = userId === null;
+	const legacy = operation[0] === 'migrate';
+	if (!login) {
+		const allowed = await approvers(c, userId, origin, operation);
+		if (!allowed.some(key => key.id === response.id)) throw invalid();
+	}
+	const table = legacy ? 'api_key_passkey' : 'user_passkey';
 	const row = await c.env.db.prepare(`SELECT p.passkey_id AS passkeyId, p.user_id AS userId,
-		p.public_key AS publicKey, p.counter, p.user_handle AS userHandle FROM user_passkey p
+		p.public_key AS publicKey, p.counter, p.user_handle AS userHandle FROM ${table} p
 		JOIN user u ON u.user_id = p.user_id WHERE p.credential_id = ? AND p.origin = ?
 		AND u.status = 0 AND u.is_del = 0`).bind(response.id, origin).first();
-	const login = userId === null;
-	if (!row || (!login && row.userId !== userId) || (operation[0] === 'remove' && row.passkeyId === operation[1])) {
-		throw invalid();
-	}
+	if (!row || (!login && row.userId !== userId)) throw invalid();
 	// 无账号登录必须返回可发现凭证的 userHandle，已指定 allowCredentials 时设备可以省略它。
 	const handle = response.response.userHandle;
 	if ((login || handle != null) && handle !== row.userHandle) throw invalid();
@@ -194,6 +184,18 @@ async function assertion(c, userId, operation, proof) {
 		credential: { id: response.id, counter: row.counter, publicKey: isoBase64URL.toBuffer(row.publicKey) },
 	});
 	const now = Date.now();
+	if (legacy) {
+		// 在同一条写入中验证旧凭证仍有效并移交注册信息，保留认证器内原有的用户标识。
+		const moved = await c.env.db.prepare(`INSERT OR IGNORE INTO user_passkey
+			(passkey_id,user_id,name,origin,user_handle,credential_id,public_key,counter,created_at,last_used_at,owner_email)
+			SELECT p.passkey_id,p.user_id,p.name,p.origin,p.user_handle,p.credential_id,p.public_key,?,p.created_at,?,u.email
+			FROM api_key_passkey p JOIN user u ON u.user_id = p.user_id
+			WHERE p.passkey_id = ? AND p.user_id = ? AND p.counter = ? AND p.credential_id = ? AND p.origin = ?
+			AND u.email COLLATE BINARY = ? AND u.status = 0 AND u.is_del = 0 RETURNING passkey_id`)
+			.bind(authenticationInfo.newCounter, now, operation[1], userId, row.counter, response.id, origin, c.env.admin).first();
+		if (!moved) throw changed();
+		return row;
+	}
 	const updated = await c.env.db.prepare(`UPDATE user_passkey SET counter = ?, last_used_at = ?,
 		last_login_at = coalesce(?, last_login_at)
 		WHERE passkey_id = ? AND user_id = ? AND counter = ?
@@ -210,38 +212,73 @@ async function login(c, input) {
 }
 
 async function verify(c, userId, action, input) {
-	await identity(c, userId);
-	return (await assertion(c, userId, intent(action, input), input.proof)).passkeyId;
+	if (!userId) throw invalid();
+	await ensure(c);
+	return (await assertion(c, userId, intent(action, input), input?.proof)).passkeyId;
+}
+
+async function migrate(c, userId, input) {
+	await verify(c, userId, 'migrate', input);
+	return list(c, userId);
+}
+
+async function enable(c, userId, input) {
+	const id = target(input);
+	const approver = await verify(c, userId, 'enable', input);
+	const first = approver === id;
+	if (first) await userService.verifyOwnerPassword(c, userId, input.password);
+	const { origin } = relyingParty(c);
+	const updated = await c.env.db.prepare(`UPDATE user_passkey SET owner_email = ? WHERE user_id = ?
+		AND passkey_id = ? AND origin = ? AND owner_email IS NOT ?
+		AND EXISTS (SELECT 1 FROM user WHERE user_id = ? AND email COLLATE BINARY = ? AND status = 0 AND is_del = 0)
+		AND ((? = 1 AND NOT EXISTS (SELECT 1 FROM user_passkey WHERE user_id = ? AND owner_email = ?)
+			AND NOT EXISTS (SELECT 1 FROM api_key_passkey WHERE user_id = ?))
+			OR EXISTS (SELECT 1 FROM user_passkey WHERE user_id = ? AND owner_email = ? AND passkey_id = ? AND origin = ?))
+		RETURNING passkey_id`).bind(c.env.admin, userId, id, origin, c.env.admin, userId, c.env.admin,
+		Number(first), userId, c.env.admin, userId, userId, c.env.admin, approver, origin).first();
+	if (!updated) throw changed();
+	return list(c, userId);
 }
 
 async function registerOptions(c, userId, input) {
 	const { origin, rpID } = relyingParty(c);
 	const name = deviceName(input);
-	const { email } = await identity(c, userId);
+	const owner = await identity(c, userId);
 	const policy = await settingService.loginPolicy(c);
-	if (policy.passkeyRegister !== 0) throw disabled();
+	if (!owner && policy.passkeyRegister !== 0) throw disabled();
 	await securityRateLimit.consume(c, 'passkey-register', String(userId), 30, 60);
-	const keys = await credentials(c, userId, origin);
-	if (keys.length >= policy.passkeyMax) throw new BizError(t('personalPasskeyLimit'), 409);
-	const approver = await verifyPersonalIdentity(c, userId, 'add', input);
-	// 首次分配个人专用的 33 字节随机标识，与站长 API 授权的 32 字节标识分开。后续设备共用此标识。
-	const handle = keys.length ? isoBase64URL.toBuffer(keys[0].userHandle) : crypto.getRandomValues(new Uint8Array(33));
-	const label = email === c.env.admin ? email + ' (K-Mail login)' : email;
+	const keys = await credentials(c, userId, owner);
+	const registered = keys.filter(key => !key.legacy);
+	if (registered.length >= policy.passkeyMax) throw new BizError(t('personalPasskeyLimit'), 409);
+	let approver = null;
+	if (owner) {
+		// 只有从未绑定过任何凭证的站长可用当前密码首绑。以后添加必须经授权凭证确认。
+		if (!keys.length) await userService.verifyOwnerPassword(c, userId, input.password);
+		else approver = await verify(c, userId, 'add', input);
+	} else {
+		if (keys.some(key => key.origin !== origin)) throw wrongOrigin();
+		approver = await verifyPersonalIdentity(c, userId, 'add', input);
+	}
+	// 旧凭证迁移后可能有多个历史 userHandle。新凭证沿用本次授权凭证的标识。
+	const existing = approver ? registered.find(key => key.passkeyId === approver) : registered[0];
+	if (approver && !existing) throw changed();
+	const handle = existing ? isoBase64URL.toBuffer(existing.userHandle) : crypto.getRandomValues(new Uint8Array(33));
+	const label = c.get('user').email;
 	const options = await generateRegistrationOptions({
 		rpName: 'K-Mail', rpID, userName: label, userDisplayName: label, userID: handle,
 		timeout: TTL, attestationType: 'none', supportedAlgorithmIDs: ALGORITHMS,
 		authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-		excludeCredentials: keys.map(({ id }) => ({ id })),
+		excludeCredentials: keys.filter(key => key.origin === origin).map(({ id }) => ({ id })),
 	});
-	return remember(c, userId, origin, ['register', name], options, approver);
+	return remember(c, userId, origin, ['register', name, owner], options, approver);
 }
 
 async function register(c, userId, input) {
 	const { origin, rpID } = relyingParty(c);
 	const name = deviceName(input);
-	await identity(c, userId);
-	const request = await consume(c, userId, origin, ['register', name], input.proof);
-	if ((await settingService.loginPolicy(c)).passkeyRegister !== 0) throw disabled();
+	const owner = await identity(c, userId);
+	const request = await consume(c, userId, origin, ['register', name, owner], input.proof);
+	if (!owner && (await settingService.loginPolicy(c)).passkeyRegister !== 0) throw disabled();
 	const { response } = input.proof;
 	const { registrationInfo } = await verifyResponse(verifyRegistrationResponse, {
 		response, expectedChallenge: request.challenge, expectedOrigin: origin, expectedRPID: rpID,
@@ -250,17 +287,25 @@ async function register(c, userId, input) {
 	const { credential } = registrationInfo;
 	if (!request.userHandle || credential.id !== response.id) throw invalid();
 	// 配额、服务开关、授权凭证和首绑随机标识全部在写入时复查，避免并发首绑覆盖或超额。
+	const approval = owner
+		? `AND ((? IS NULL AND NOT EXISTS (SELECT 1 FROM user_passkey WHERE user_id = u.user_id)
+				AND NOT EXISTS (SELECT 1 FROM api_key_passkey WHERE user_id = u.user_id))
+			OR EXISTS (SELECT 1 FROM user_passkey WHERE user_id = u.user_id
+				AND passkey_id = ? AND owner_email = u.email AND origin = ? AND user_handle = ?))`
+		: `AND s.passkey_register = 0
+			AND NOT EXISTS (SELECT 1 FROM user_passkey WHERE user_id = u.user_id AND (origin <> ? OR user_handle <> ?))
+			AND (? IS NULL OR EXISTS (SELECT 1 FROM user_passkey WHERE passkey_id = ? AND user_id = u.user_id))`;
+	const approved = [request.approvedBy, request.approvedBy];
+	const site = [origin, request.userHandle];
 	const inserted = await c.env.db.prepare(`INSERT OR IGNORE INTO user_passkey
-		(passkey_id, user_id, name, origin, user_handle, credential_id, public_key, counter, created_at)
-		SELECT ?, u.user_id, ?, ?, ?, ?, ?, ?, ? FROM user u JOIN setting s
-		WHERE u.user_id = ? AND u.status = 0 AND u.is_del = 0 AND s.passkey_register = 0
+		(passkey_id, user_id, name, origin, user_handle, credential_id, public_key, counter, created_at, owner_email)
+		SELECT ?, u.user_id, ?, ?, ?, ?, ?, ?, ?, ? FROM user u JOIN setting s
+		WHERE u.user_id = ? AND u.email COLLATE BINARY = ? AND u.status = 0 AND u.is_del = 0
 		AND (SELECT count(*) FROM user_passkey WHERE user_id = u.user_id) < s.passkey_max
-		AND NOT EXISTS (SELECT 1 FROM user_passkey WHERE user_id = u.user_id AND (origin <> ? OR user_handle <> ?))
-		AND (? IS NULL OR EXISTS (SELECT 1 FROM user_passkey WHERE passkey_id = ? AND user_id = u.user_id))
-		RETURNING passkey_id`)
+		${approval} RETURNING passkey_id`)
 		.bind(crypto.randomUUID(), name, origin, request.userHandle, credential.id,
-			isoBase64URL.fromBuffer(credential.publicKey), credential.counter, Date.now(), userId,
-			origin, request.userHandle, request.approvedBy, request.approvedBy).first();
+			isoBase64URL.fromBuffer(credential.publicKey), credential.counter, Date.now(),
+			owner ? c.env.admin : null, userId, c.get('user').email, ...(owner ? [...approved, ...site] : [...site, ...approved])).first();
 	if (!inserted) throw changed();
 	return list(c, userId);
 }
@@ -280,18 +325,20 @@ async function rename(c, userId, input) {
 async function remove(c, userId, input) {
 	const { origin } = relyingParty(c);
 	const passkeyId = target(input);
-	const { email } = await identity(c, userId);
-	const approver = await verifyPersonalIdentity(c, userId, 'remove', input);
+	const owner = await identity(c, userId);
+	const approver = owner ? await verify(c, userId, 'remove', input)
+		: await verifyPersonalIdentity(c, userId, 'remove', input);
 	// 禁用密码登录后至少保留一把，站长必须保留已实际登录过的凭证。
 	const deleted = await c.env.db.prepare(`DELETE FROM user_passkey
 		WHERE user_id = ? AND passkey_id = ? AND origin = ?
 		AND (? IS NULL OR EXISTS (SELECT 1 FROM user_passkey other WHERE other.user_id = ?
-			AND other.passkey_id = ? AND other.passkey_id <> ?))
+			AND other.passkey_id = ? AND other.passkey_id <> ? AND other.origin = ?
+			AND (? IS NULL OR other.owner_email = ?)))
 		AND (EXISTS (SELECT 1 FROM setting WHERE password_login = 0)
 			OR EXISTS (SELECT 1 FROM user_passkey other WHERE other.user_id = ? AND other.origin = ?
 				AND other.passkey_id <> ? AND (? = 0 OR other.last_login_at IS NOT NULL)))
-		RETURNING passkey_id`).bind(userId, passkeyId, origin, approver, userId, approver, passkeyId,
-			userId, origin, passkeyId, Number(email === c.env.admin)).first();
+		RETURNING passkey_id`).bind(userId, passkeyId, origin, approver, userId, approver, passkeyId, origin,
+			owner ? c.env.admin : null, owner ? c.env.admin : null, userId, origin, passkeyId, Number(owner)).first();
 	if (!deleted) {
 		if ((await settingService.loginPolicy(c)).passwordLogin === 1) throw last();
 		throw changed();
@@ -299,4 +346,14 @@ async function remove(c, userId, input) {
 	return list(c, userId);
 }
 
-export default { ensure, list, options, verify, registerOptions, register, rename, remove, loginOptions, login };
+async function verifyOwnerPasswordChange(c, userId, input) {
+	if (!await identity(c, userId)) throw invalid();
+	const keys = await credentials(c, userId, true);
+	if (!keys.length) return null;
+	return verify(c, userId, 'password', input);
+}
+
+export default {
+	ensure, list, options, verify, registerOptions, register, rename, remove, loginOptions, login,
+	enable, migrate, verifyOwnerPasswordChange,
+};

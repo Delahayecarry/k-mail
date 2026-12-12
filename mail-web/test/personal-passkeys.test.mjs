@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { passkeyAvailability, verificationMethods } from '../src/components/auth/passkeys.ts'
+import { canRemovePasskey, ownerPasskeyOrigin, ownerSetupStep, passkeyAvailability, verificationMethods } from '../src/components/auth/passkeys.ts'
 import {
   startReauthorization, captureReauthorization, takeReauthorization, consumeOAuthCallback,
 } from '../src/components/auth/oauth.ts'
@@ -16,15 +16,55 @@ test('站点不支持通行密钥时禁用操作，不展示开发环境提示',
   }
 })
 
-test('移除时不能用目标密钥自证，普通用户可选原密码或已绑定的 OAuth，站长改密仍须原密码', () => {
+test('普通用户移除时不能用目标密钥自证，可选原密码或已绑定的 OAuth', () => {
   const keys = { list: [{ passkeyId: 'a' }], providers: ['github'] }
   const methods = (action, owner = false, available = true) => verificationMethods(action, keys, owner, available)
   assert.deepEqual(methods({ action: 'remove', passkeyId: 'a' }), ['github', 'password'])
   assert.deepEqual(methods({ action: 'password' }), ['passkey', 'github', 'password'])
-  assert.deepEqual(methods({ action: 'password' }, true), ['password'])
   assert.deepEqual(methods({ action: 'add', name: 'backup' }, false, false), ['github', 'password'])
   keys.list.push({ passkeyId: 'b' })
   assert.deepEqual(methods({ action: 'remove', passkeyId: 'a' }), ['passkey', 'github', 'password'])
+})
+
+const origin = 'https://mail.example.com'
+const login = { passkeyId: 'login', scope: 'login', origin, lastLoginAt: 1 }
+const legacy = { passkeyId: 'legacy', scope: 'legacy', origin }
+const owner = { passkeyId: 'owner', scope: 'owner', origin, lastLoginAt: 1 }
+const backup = { ...owner, passkeyId: 'backup', lastLoginAt: null }
+
+test('站长有旧 API 凭证先迁移，仅有登录凭证先启用，其他来源的凭证不能视作首次绑定', () => {
+  assert.equal(ownerSetupStep([], origin), 'initial')
+  assert.equal(ownerSetupStep([login], origin), 'enable')
+  assert.equal(ownerSetupStep([login, legacy], origin), 'migrate')
+  assert.equal(ownerSetupStep([login, legacy, owner], origin), 'ready')
+  assert.equal(ownerSetupStep([owner], 'https://another.example.com'), 'otherSite')
+  assert.equal(ownerSetupStep([login, { ...legacy, origin: 'https://another.example.com' }], origin), 'otherSite')
+  assert.equal(ownerPasskeyOrigin([login, { ...legacy, origin: 'https://another.example.com' }]), 'https://another.example.com')
+  assert.equal(ownerSetupStep([login], 'https://another.example.com'), 'otherSite')
+})
+
+test('站长首次绑定用当前密码，已有凭证不可退回密码或 OAuth 授权敏感操作', () => {
+  const options = (list, action, available = true) => verificationMethods(action, { list, providers: ['google'] }, true, available, origin)
+  for (const action of [{ action: 'password' }, { action: 'add', name: 'Backup' }]) {
+    assert.deepEqual(options([], action), ['password'])
+    for (const keys of [[login], [legacy], [legacy, login], [{ ...owner, origin: 'https://another.example.com' }]]) {
+      assert.deepEqual(options(keys, action), [])
+    }
+    assert.deepEqual(options([owner], action), ['passkey'])
+    assert.deepEqual(options([owner], action, false), [])
+  }
+  assert.deepEqual(options([owner, login], { action: 'remove', passkeyId: owner.passkeyId }), [])
+  assert.deepEqual(options([owner, backup], { action: 'remove', passkeyId: owner.passkeyId }), ['passkey'])
+})
+
+test('防止站长移除最后一把授权凭证，关闭密码后保留成功登录过的凭证', () => {
+  assert.equal(canRemovePasskey(legacy, [owner, legacy], true, false), false)
+  assert.equal(canRemovePasskey(owner, [owner, login, legacy], true, false), false)
+  assert.equal(canRemovePasskey(owner, [owner, backup], true, false), true)
+  assert.equal(canRemovePasskey(owner, [owner, backup], true, true), false)
+  assert.equal(canRemovePasskey(backup, [owner, backup], true, true), true)
+  assert.equal(canRemovePasskey(login, [login], false, true), false)
+  assert.equal(canRemovePasskey(login, [login], false, false), true)
 })
 
 function setup(t) {

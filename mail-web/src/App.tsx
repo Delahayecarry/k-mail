@@ -133,7 +133,8 @@ function AppShell() {
   const handleLogout = async () => {
     const token = localStorage.getItem('token')
     try {
-      await api.logout()
+      // 注销账户已撤销会话并清掉本地令牌，无需再次请求退出。
+      if (token) await api.logout()
     } catch {
       // ignore
     }

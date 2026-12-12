@@ -87,8 +87,15 @@ async function loginChecks(c, params) {
 
 	await userPasskeys.ensure(c);
 	if (params.passwordLogin === 1) {
+		if (Object.keys(params).some(key => !['passwordLogin', 'proof'].includes(key))) {
+			throw new BizError(t('settingsPasskeyRequired'), 409);
+		}
 		const { origin } = relyingParty(c);
-		checks.push([sql`EXISTS (SELECT 1 FROM user_passkey WHERE user_id = ${c.get('user').userId}
+		const userId = c.get('user').userId;
+		const approver = await userPasskeys.verify(c, userId, 'disablePassword', params);
+		checks.push([sql`EXISTS (SELECT 1 FROM user_passkey WHERE user_id = ${userId}
+			AND passkey_id = ${approver} AND origin = ${origin} AND owner_email = ${c.env.admin})`, 'unauthorized']);
+		checks.push([sql`EXISTS (SELECT 1 FROM user_passkey WHERE user_id = ${userId}
 			AND origin = ${origin} AND last_login_at IS NOT NULL)`, 'settingsPasskeyOwner']);
 	}
 	// 停用第三方提供商时也要检查，以免已关闭密码登录的站点丢失用户的唯一入口。
@@ -327,6 +334,7 @@ const settingService = {
 			return this.refresh(c);
 		}
 		const checks = await loginChecks(c, params);
+		delete params.proof;
 		if (Object.hasOwn(params, 'trashRetentionDays')) {
 			if (!validTrashRetentionDays(params.trashRetentionDays)) throw new BizError(t('invalidTrashRetentionDays'), 400);
 			await ensureSettingColumns(c.env.db);

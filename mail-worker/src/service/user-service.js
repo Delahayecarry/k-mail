@@ -23,6 +23,7 @@ import starService from './star-service';
 import userContext from '../security/user-context';
 import securityRateLimit from './security-rate-limit-service';
 import { verifyPersonalIdentity } from './personal-identity-service';
+import passkeys from './user-passkey-service';
 
 // 用户列表也可单独授权给接入程序，查询时就排除密码摘要和盐。
 const { password, salt, ...userListFields } = getTableColumns(user);
@@ -95,11 +96,18 @@ const userService = {
 		if (typeof password !== 'string' || password.length < 6) {
 			throw new BizError(t('pwdMinLength'));
 		}
-		// 不能仅凭会话改密后再用新密码绑定凭证。站长保留 API 签发所需的独立密码验证。
+		// 站长首次绑定前验证当前密码，已有凭证后还要针对本次改密重新签名。
 		const target = await this.selectByIdIncludeDel(c, userId);
 		if (!target) throw new BizError(t('notExistUser'));
+		let approval;
 		if (target.email === c.env.admin) {
 			await this.verifyOwnerPassword(c, target.userId, params.currentPassword);
+			const approver = await passkeys.verifyOwnerPasswordChange(c, target.userId, params);
+			approval = approver
+				? sql`EXISTS (SELECT 1 FROM user_passkey WHERE user_id = ${target.userId}
+					AND passkey_id = ${approver} AND owner_email = ${c.env.admin})`
+				: sql`NOT EXISTS (SELECT 1 FROM user_passkey WHERE user_id = ${target.userId})
+					AND NOT EXISTS (SELECT 1 FROM api_key_passkey WHERE user_id = ${target.userId})`;
 		} else if (userContext.getUserId(c) === target.userId) {
 			await verifyPersonalIdentity(c, target.userId, 'password', {
 				password: params.currentPassword, proof: params.proof, oauth: params.oauth
@@ -107,7 +115,7 @@ const userService = {
 		}
 		const { salt, hash } = await cryptoUtils.hashPassword(password);
 		const updated = await orm(c).update(user).set({ password: hash, salt })
-			.where(and(eq(user.userId, target.userId), eq(user.password, target.password))).run();
+			.where(and(eq(user.userId, target.userId), eq(user.password, target.password), approval)).run();
 		if (!updated.meta.changes) throw new BizError(t('identityRequired'), 409);
 
 		// 个人设置改密：会话列表只留当前 uuid，其它设备下线。管理员改别人密码不走这里。
@@ -162,7 +170,10 @@ const userService = {
 			.get();
 	},
 
-	async delete(c, userId) {
+	async delete(c, userId, input) {
+		const target = await this.selectById(c, userId);
+		if (!target || target.email !== userContext.getUser(c)?.email) throw new BizError(t('unauthorized'), 403);
+		if (target.email === c.env.admin) await passkeys.verify(c, userId, 'deleteAccount', input);
 		const { syncDelete } = await settingService.query(c);
 		if (syncDelete === settingConst.syncDelete.OPEN) {
 			await this.physicsDelete(c, { userIds: String(userId) });

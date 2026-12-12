@@ -2,7 +2,8 @@ import { API_KEY_DAYS, API_KEY_NAME_LENGTH, API_KEY_ROUTES, API_KEY_SCOPES } fro
 import BizError from '../error/biz-error';
 import { t } from '../i18n/i18n';
 import userContext from '../security/user-context';
-import passkeys, { passkeySchema } from './api-key-passkey-service';
+import { passkeySchema } from './api-key-passkey-service';
+import passkeys from './user-passkey-service';
 
 export const API_KEY_PREFIX = 'km_';
 const routes = new Map(Object.entries(API_KEY_ROUTES).map(([scope, { method, path }]) => [`${method} ${path}`, scope]));
@@ -85,15 +86,17 @@ async function create(c, input) {
 	const userId = await owner(c);
 	const [name, scopes] = fields(input);
 	if (!API_KEY_DAYS.includes(input.days)) throw badInput();
-	await passkeys.verify(c, userId, 'create', input);
+	const approvedBy = await passkeys.verify(c, userId, 'create', input);
 	const { token, hash, hint } = await issue();
 	const now = Date.now();
 	const expires = input.days ? now + input.days * 86400_000 : null;
 	// 签发和检查账号状态在同一语句内完成，避免并发停用账号后又写入新密钥。
 	const row = await c.env.db.prepare(`INSERT INTO api_key
 		(key_id, user_id, name, token_hash, hint, scopes, created_at, expires_at)
-		SELECT ?, user_id, ?, ?, ?, ?, ?, ? FROM user WHERE ${activeOwner} RETURNING ${columns}`)
-		.bind(crypto.randomUUID(), name, hash, hint, scopes, now, expires, userId, c.env.admin).first();
+		SELECT ?, user_id, ?, ?, ?, ?, ?, ? FROM user WHERE ${activeOwner}
+		AND EXISTS (SELECT 1 FROM user_passkey p WHERE p.user_id = user.user_id
+			AND p.passkey_id = ? AND p.owner_email = user.email) RETURNING ${columns}`)
+		.bind(crypto.randomUUID(), name, hash, hint, scopes, now, expires, userId, c.env.admin, approvedBy).first();
 	if (!row) throw denied();
 	return { key: metadata(row), token };
 }
@@ -105,7 +108,7 @@ async function change(c, action, input) {
 	const version = Number(input?.version);
 	if (typeof keyId !== 'string' || keyId.length !== 36 || !Number.isSafeInteger(version) || version < 1) throw badInput();
 
-	let set, values, token;
+	let set, values, token, approvedBy;
 	const now = Date.now();
 	switch (action) {
 		case 'update':
@@ -118,7 +121,7 @@ async function change(c, action, input) {
 			values = [Number(input.paused)];
 			break;
 		case 'rotate': {
-			await passkeys.verify(c, userId, 'rotate', input);
+			approvedBy = await passkeys.verify(c, userId, 'rotate', input);
 			const secret = await issue();
 			token = secret.token;
 			set = 'token_hash = ?, hint = ?, last_used_at = NULL';
@@ -133,11 +136,16 @@ async function change(c, action, input) {
 			throw badInput();
 	}
 
+	// 只有轮换需要签发新令牌，签发时再次确认批准凭证尚未移除。
+	const approval = action === 'rotate' ? `AND EXISTS (SELECT 1 FROM user_passkey p
+		JOIN user u ON u.user_id = p.user_id AND u.email = p.owner_email
+		WHERE p.passkey_id = ? AND p.user_id = api_key.user_id AND p.owner_email = ?
+		AND u.status = 0 AND u.is_del = 0)` : '';
 	const row = await c.env.db.prepare(`UPDATE api_key SET ${set}, version = version + 1
 		WHERE key_id = ? AND user_id = ? AND version = ? AND revoked_at IS NULL
 		AND (? = 'revoke' OR expires_at IS NULL OR expires_at > ?)
-		AND (? <> 'rotate' OR paused = 0) RETURNING ${columns}`)
-		.bind(...values, keyId, userId, version, action, now, action).first();
+		AND (? <> 'rotate' OR paused = 0) ${approval} RETURNING ${columns}`)
+		.bind(...values, keyId, userId, version, action, now, action, ...(approval ? [approvedBy, c.env.admin] : [])).first();
 	if (!row) throw new BizError(t('apiKeyChanged'), 409);
 	return token ? { key: metadata(row), token } : metadata(row);
 }

@@ -2,7 +2,7 @@ import {
   browserSupportsWebAuthn, startAuthentication, startRegistration, WebAuthnError,
   type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser'
-import type { PersonalPasskeys, SecurityAction } from '@/lib/api'
+import type { PersonalAction, PersonalPasskey, PersonalPasskeys } from '@/lib/api'
 import type { OAuthProvider } from './oauth'
 import type { Lang } from '@/lib/i18n'
 
@@ -53,16 +53,45 @@ export async function createPasskey(lang: Lang, optionsJSON: PublicKeyCredential
 
 export type VerificationMethod = 'passkey' | 'password' | OAuthProvider
 
+type PasskeySource = Pick<PersonalPasskey, 'scope' | 'origin'>
+
+export function ownerPasskeyOrigin(list: PasskeySource[]): string {
+  return list.find(k => k.scope === 'owner')?.origin ?? list.find(k => k.scope === 'legacy')?.origin ?? list[0]?.origin ?? ''
+}
+
+/** 已经绑定过凭证的站长必须先证明原有权限，不能走首绑流程。 */
+export function ownerSetupStep(list: PasskeySource[], origin: string): 'initial' | 'ready' | 'migrate' | 'enable' | 'otherSite' {
+  if (!list.length) return 'initial'
+  for (const [scope, step] of [['owner', 'ready'], ['legacy', 'migrate'], ['login', 'enable']] as const) {
+    const matching = list.filter(k => k.scope === scope)
+    if (matching.length) return matching.some(k => k.origin === origin) ? step : 'otherSite'
+  }
+  return 'otherSite'
+}
+
+export function canRemovePasskey(
+  target: PersonalPasskey, list: PersonalPasskey[], owner: boolean, passwordOff: boolean,
+) {
+  if (target.scope === 'legacy') return false
+  const others = list.filter(k => k.passkeyId !== target.passkeyId && k.origin === target.origin && k.scope !== 'legacy')
+  if (owner && !others.some(k => k.scope === 'owner')) return false
+  return !passwordOff || others.some(k => !owner || k.lastLoginAt != null)
+}
+
 export function verificationMethods(
-  action: SecurityAction,
+  action: PersonalAction,
   keys: PersonalPasskeys,
   owner: boolean,
   webAuthnAvailable: boolean,
+  origin?: string,
 ): VerificationMethod[] {
-  if (action.action === 'password' && owner) return ['password']
-  const methods: VerificationMethod[] = []
-  if (webAuthnAvailable && keys.list.some(k => action.action !== 'remove' || k.passkeyId !== action.passkeyId)) {
-    methods.push('passkey')
+  const allowed = keys.list.some(k =>
+    (!owner || (k.scope === 'owner' && k.origin === origin))
+    && (action.action !== 'remove' || k.passkeyId !== action.passkeyId))
+  const methods: VerificationMethod[] = webAuthnAvailable && allowed ? ['passkey'] : []
+  if (owner) {
+    if (!keys.list.length && action.action !== 'remove') return ['password']
+    return methods
   }
   return [...methods, ...keys.providers, 'password']
 }

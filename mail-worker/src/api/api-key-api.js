@@ -2,17 +2,24 @@ import app from '../hono/hono';
 import result from '../model/result';
 import apiKeyService from '../service/api-key-service';
 import passkeys from '../service/api-key-passkey-service';
+import BizError from '../error/biz-error';
+import { t } from '../i18n/i18n';
 
 app.get('/api-key/passkey/list', async c => {
 	const userId = await apiKeyService.owner(c);
 	return c.json(result.ok(await passkeys.list(c, userId)));
 });
 
-for (const action of ['registerOptions', 'register', 'options', 'remove']) {
+app.post('/api-key/passkey/options', async c => {
+	const userId = await apiKeyService.owner(c);
+	return c.json(result.ok(await passkeys.options(c, userId, await c.req.json().catch(() => null))));
+});
+
+// 旧版页面不能再走独立的注册和移除流程。
+for (const action of ['registerOptions', 'register', 'remove']) {
 	app.post(`/api-key/passkey/${action}`, async c => {
-		const userId = await apiKeyService.owner(c);
-		const input = await c.req.json().catch(() => null);
-		return c.json(result.ok(await passkeys[action](c, userId, input)));
+		await apiKeyService.owner(c);
+		throw new BizError(t('passkeyUnified'), 410);
 	});
 }
 

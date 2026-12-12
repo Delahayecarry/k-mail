@@ -26,6 +26,7 @@ import {
   type AdminPageProps,
 } from './kit'
 import { PageSkeleton } from './PageBoundary'
+import { useOwnerApproval } from './owner-passkey'
 import { cacheSettingsPreview, clearSettingsPreview, readSettingsPreview } from './sys-settings/preview'
 import { DICT, fmt, type DictKey } from './sys-settings/dict'
 import {
@@ -213,6 +214,7 @@ export default function SystemSettingsPage({
   const sg = SYS_SUBGROUP_LABELS[lang]
   const canSet = hasPerm('setting:set')
   const { confirm, confirmElement } = useConfirm(lang)
+  const approve = useOwnerApproval(lang)
 
   const [activeSection, setActiveSection] = useState<SysSettingSectionId>(readSysSectionFromHash)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -395,7 +397,13 @@ export default function SystemSettingsPage({
       savingRef.current = true
       setSaving(true)
       try {
-        await http.put('/setting/set', form)
+        if (form.passwordLogin === 1) {
+          const proof = await approve({ action: 'disablePassword' })
+          if (!proof) return false
+          await http.put('/setting/set', { passwordLogin: 1, proof })
+        } else {
+          await http.put('/setting/set', form)
+        }
         if (!silentSuccess) toast.success(tt('saveSuccess'))
         if (close) setDialogOpen(false)
         if (refresh) await load(true)
@@ -410,7 +418,7 @@ export default function SystemSettingsPage({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [load, refreshConfig, lang, invalidate]
+    [load, refreshConfig, lang, invalidate, approve]
   )
 
   const dialogSave = useCallback(
@@ -443,7 +451,7 @@ export default function SystemSettingsPage({
       return {
         title: tt(key === 'passwordLogin' ? 'passwordLoginConfirmTitle' : 'passkeyLoginConfirmTitle'),
         description: tt(key === 'passwordLogin' ? 'passwordLoginConfirmDesc' : 'passkeyLoginConfirmDesc'),
-        confirmText: tt('confirmDisable'),
+        confirmText: tt(key === 'passwordLogin' ? 'verifyDisablePassword' : 'confirmDisable'),
         danger: true,
       }
     }

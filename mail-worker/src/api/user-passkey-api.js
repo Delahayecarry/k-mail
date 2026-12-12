@@ -18,7 +18,7 @@ app.get('/my/passkey/list', async c => {
 	return c.json(result.ok(await passkeys.list(c, userContext.getUserId(c))));
 });
 
-for (const action of ['options', 'registerOptions', 'register', 'rename', 'remove']) {
+for (const action of ['options', 'registerOptions', 'register', 'rename', 'remove', 'enable', 'migrate']) {
 	app.post(`/my/passkey/${action}`, async c => {
 		const input = await c.req.json().catch(() => null);
 		return c.json(result.ok(await passkeys[action](c, userContext.getUserId(c), input)));

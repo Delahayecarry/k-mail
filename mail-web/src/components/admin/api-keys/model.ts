@@ -1,6 +1,8 @@
 import {
   API_KEY_ROUTES, API_KEY_SCOPES, type ApiKeyScope,
 } from '../../../../../shared/api-key-scopes.mts'
+import type { PersonalPasskey } from '@/lib/api'
+import { ownerPasskeyOrigin, ownerSetupStep } from '../../auth/passkeys.ts'
 
 export {
   API_KEY_DAYS, API_KEY_NAME_LENGTH, API_KEY_ROUTES, API_KEY_SCOPES,
@@ -43,6 +45,14 @@ export const presets = {
 export const filters = ['all', 'active', 'paused', 'expired', 'revoked'] as const
 export type KeyFilter = typeof filters[number]
 export type KeyAction = 'details' | 'preview' | 'edit' | 'clone' | 'pause' | 'resume' | 'rotate' | 'revoke'
+
+// 只统计本站能批准敏感操作的凭证。已有登录或旧版 API 凭证时，引导验证，无需重复注册。
+export function ownerPasskeyState(keys: Pick<PersonalPasskey, 'scope' | 'origin'>[], origin: string) {
+  const kind = ownerSetupStep(keys, origin)
+  if (kind === 'ready') return { kind, count: keys.filter(k => k.scope === 'owner' && k.origin === origin).length } as const
+  if (kind === 'otherSite') return { kind, origin: ownerPasskeyOrigin(keys) } as const
+  return { kind } as const
+}
 
 export function keyStatus(key: ApiKey, now = Date.now()) {
   if (key.revokedAt !== null) return 'revoked'

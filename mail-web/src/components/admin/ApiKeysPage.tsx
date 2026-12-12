@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Ban, BookOpen, Fingerprint, KeyRound, Loader2, LockKeyhole, Plus, RefreshCw, ShieldCheck } from 'lucide-react'
-import { WebAuthnAbortService } from '@simplewebauthn/browser'
 import { toast } from 'sonner'
 import { Button, Modal } from '@/components/ui'
-import { ApiError, http } from '@/lib/api'
+import { ApiError, http, type PersonalPasskey } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Badge, EmptyState, LoadingBlock, PageShell, Pagination, SearchInput, pick, type AdminPageProps } from './kit'
 import { KeyEditor } from './api-keys/KeyEditor'
 import { KeyDetails, KeyList } from './api-keys/KeyList'
 import { GuideDialog, IssuedDialog, PermissionCheck, type Preview } from './api-keys/KeyTools'
-import { PasskeyDialog, passkeyProblem, passkeyProof, type Passkey } from './api-keys/Passkeys'
+import { openAccountSecurity, useOwnerApproval, type IssueIntent } from './owner-passkey'
 import { dict } from './api-keys/text'
 import {
-  filters, keyStatus, type ApiKey, type ApiKeyScope, type IssuedKey, type KeyAction, type KeyFields, type KeyFilter,
+  filters, keyStatus, ownerPasskeyState, type ApiKey, type ApiKeyScope, type IssuedKey, type KeyAction, type KeyFields, type KeyFilter,
 } from './api-keys/model'
 
 const PAGE_SIZE = 12
@@ -23,7 +22,6 @@ type IssuePanel =
   | { kind: 'confirm'; action: 'rotate'; item: ApiKey }
 
 type Panel = IssuePanel
-  | { kind: 'passkeys'; next?: IssuePanel }
   | { kind: 'editor'; edit: true; source: ApiKey; focusScope?: ApiKeyScope }
   | { kind: 'details'; item: ApiKey }
   | { kind: 'confirm'; action: 'revoke'; item: ApiKey }
@@ -32,8 +30,9 @@ type Panel = IssuePanel
 
 export default function ApiKeysPage({ lang, user }: AdminPageProps) {
   const t = pick(lang, dict)
+  const approve = useOwnerApproval(lang)
   const [keys, setKeys] = useState<ApiKey[]>([])
-  const [passkeys, setPasskeys] = useState<Passkey[]>([])
+  const [passkeys, setPasskeys] = useState<PersonalPasskey[]>([])
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<KeyFilter>('all')
   const [page, setPage] = useState(1)
@@ -45,6 +44,11 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
   const [saving, setSaving] = useState(false)
   const generation = useRef(0)
   const busy = loading || saving
+  const passkey = ownerPasskeyState(passkeys, location.origin)
+  const ready = passkey.kind === 'ready'
+  const passkeyHint = passkey.kind === 'otherSite' ? t('passkeySite').replace('{origin}', passkey.origin)
+    : passkey.kind === 'migrate' ? t('migrateHint')
+    : passkey.kind === 'enable' ? t('enableHint') : t('addHint')
 
   const load = useCallback(async () => {
     const id = ++generation.current
@@ -53,7 +57,7 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
     try {
       const [list, devices] = await Promise.all([
         http.get<ApiKey[]>('/api-key/list'),
-        http.get<Passkey[]>('/api-key/passkey/list'),
+        http.get<PersonalPasskey[]>('/api-key/passkey/list'),
       ])
       if (id !== generation.current) return
       setKeys(list)
@@ -69,10 +73,7 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
 
   useEffect(() => {
     void load()
-    return () => {
-      generation.current++
-      WebAuthnAbortService.cancelCeremony()
-    }
+    return () => { generation.current++ }
   }, [load])
 
   function clearFilters() {
@@ -86,14 +87,19 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
   }
 
   function prepareIssue(next: IssuePanel) {
-    if (!passkeys.length || passkeyProblem(passkeys, t)) setPanel({ kind: 'passkeys', next })
-    else setPanel(next)
+    if (!ready) {
+      setPanel(null)
+      toast.info(passkeyHint, { action: { label: t('security'), onClick: openAccountSecurity } })
+      return
+    }
+    setPanel(next)
   }
 
-  async function issue(action: 'create' | 'rotate', input: object) {
+  async function issue(intent: IssueIntent) {
     const id = generation.current
-    const proof = await passkeyProof(action, input, t)
-    if (generation.current !== id) throw new Error(t('passkeyCancel'))
+    const proof = await approve(intent)
+    if (!proof || generation.current !== id) return null
+    const { action, ...input } = intent
     return http.post<IssuedKey>(`/api-key/${action}`, { ...input, proof })
   }
 
@@ -103,13 +109,13 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
   }
 
   // 签发返回的明文只交给一次性弹窗；离开页面后丢弃旧请求结果。
-  async function mutate(request: () => Promise<ApiKey | IssuedKey>, success?: string) {
+  async function mutate(request: () => Promise<ApiKey | IssuedKey | null>, success?: string) {
     if (busy) return
     const id = ++generation.current
     setSaving(true)
     try {
       const result = await request()
-      if (id !== generation.current) return
+      if (!result || id !== generation.current) return
       const item = 'token' in result ? result.key : result
       setKeys(previous => previous.some(k => k.keyId === item.keyId)
         ? previous.map(k => k.keyId === item.keyId ? item : k)
@@ -124,8 +130,12 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
       }
     } catch (err) {
       if (id !== generation.current) return
-      toast.error(err instanceof Error ? err.message : String(err))
-      if (err instanceof ApiError && [409, 428].includes(err.code)) {
+      if (err instanceof ApiError && err.code === 428) {
+        toast.error(err.message, { action: { label: t('security'), onClick: openAccountSecurity } })
+      } else {
+        toast.error(err instanceof Error ? err.message : String(err))
+      }
+      if (err instanceof ApiError && (err.code === 409 || err.code === 428)) {
         setPanel(null)
         void load()
       }
@@ -140,7 +150,7 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
     if (panel.edit && item) {
       void mutate(() => http.put<ApiKey>('/api-key/update', { ...refOf(item), ...fields }), t('saved'))
     } else {
-      void mutate(() => issue('create', { ...fields, days }))
+      void mutate(() => issue({ action: 'create', ...fields, days }))
     }
   }
 
@@ -190,15 +200,18 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
       description={t('intro').replace('{owner}', user.email)}
       bodyClassName="@container"
       actions={<>
-        <Button variant="outline" disabled={busy || failed} onClick={() => setPanel({ kind: 'passkeys' })}
-          title={passkeys.length ? t('managePasskeys') : t('bind')}>
-          <Fingerprint className="size-4 text-accent-ink" />
-          {passkeys.length ? `Passkey · ${passkeys.length}` : t('bind')}
-        </Button>
-        <Button variant="outline" onClick={() => setPanel({ kind: 'guide', scope: preview?.scope ?? 'account:query' })}>
+        {ready && <Button className="max-sm:px-2 max-sm:text-xs" variant="outline" disabled={busy} onClick={openAccountSecurity} title={t('managePasskeys')}>
+          <Fingerprint className="size-4 text-emerald-600 dark:text-emerald-400" />
+          {t('enabled').replace('{n}', String(passkey.count))}
+        </Button>}
+        <Button className="max-sm:px-2 max-sm:text-xs" variant="outline" onClick={() => setPanel({ kind: 'guide', scope: preview?.scope ?? 'account:query' })}>
           <BookOpen className="size-4" />{t('guide')}
         </Button>
-        <Button variant="primary" disabled={busy || failed} onClick={create}><Plus className="size-4" />{t('create')}</Button>
+        {ready ? <Button className="max-sm:px-2 max-sm:text-xs" variant="primary" disabled={busy || failed} onClick={create}>
+          <Plus className="size-4" />{t('create')}
+        </Button> : !!keys.length && <Button variant="primary" disabled={busy || failed} onClick={openAccountSecurity}>
+          <Fingerprint className="size-4" />{t('security')}
+        </Button>}
       </>}
       toolbar={<>
         <SearchInput value={query} onChange={value => { setQuery(value); setPage(1) }} placeholder={t('search')} />
@@ -220,12 +233,19 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
         <div className="flex justify-center py-12"><Button onClick={() => void load()}>{t('failed')}</Button></div>
       ) : loading && !keys.length ? <LoadingBlock /> : !keys.length ? (
         <div className="rc-group">
-          <EmptyState icon={passkeys.length ? <KeyRound className="size-6" /> : <Fingerprint className="size-6" />}
-            title={t(passkeys.length ? 'noKeys' : 'bindFirst')} description={t(passkeys.length ? 'noKeysHint' : 'bindHint')}
-            action={<Button variant="primary" onClick={create}><Plus className="size-4" />{t(passkeys.length ? 'create' : 'bind')}</Button>} />
+          <EmptyState icon={ready ? <KeyRound className="size-6" /> : <Fingerprint className="size-6" />}
+            title={t(ready ? 'noKeys' : passkey.kind === 'initial' ? 'addFirst' : 'enableFirst')}
+            description={ready ? t('noKeysHint') : passkeyHint}
+            action={ready ? <Button variant="primary" onClick={create}><Plus className="size-4" />{t('create')}</Button>
+              : <Button variant="primary" onClick={openAccountSecurity}>
+                <Fingerprint className="size-4" />{t('security')}
+              </Button>} />
         </div>
       ) : (
         <>
+          {!ready && <p className="mb-3 flex items-center gap-2 text-[13px] text-fg-2">
+            <Fingerprint className="size-4 shrink-0 text-accent-ink" />{passkeyHint}
+          </p>}
           {visible.length ? (
             <KeyList items={visible.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE)} t={t} busy={busy} onAction={action} />
           ) : (
@@ -244,10 +264,6 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
               }} />
           </div>
         </>
-      )}
-      {panel?.kind === 'passkeys' && (
-        <PasskeyDialog t={t} owner={user.email} keys={passkeys} onClose={close} onRefresh={() => void load()}
-          onChange={list => { setPasskeys(list); setPanel(panel.next ?? null) }} />
       )}
       {panel?.kind === 'editor' && (
         <KeyEditor t={t} owner={user.email} edit={panel.edit} source={panel.source} focusScope={panel.edit ? panel.focusScope : undefined}
@@ -273,7 +289,7 @@ export default function ApiKeysPage({ lang, user }: AdminPageProps) {
             <Button variant="ghost" autoFocus disabled={saving} onClick={close}>{t('cancel')}</Button>
             <Button variant={panel.action === 'rotate' ? 'primary' : 'danger'} disabled={saving} onClick={() => {
               const ref = refOf(panel.item)
-              if (panel.action === 'rotate') void mutate(() => issue('rotate', ref))
+              if (panel.action === 'rotate') void mutate(() => issue({ action: 'rotate', ...ref }))
               else void mutate(() => http.delete<ApiKey>('/api-key/revoke', ref), t('didRevoke'))
             }}>
               {saving && <Loader2 className="size-4 animate-spin" />}{t(panel.action === 'rotate' ? 'verifyRotate' : 'revoke')}

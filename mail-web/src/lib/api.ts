@@ -547,6 +547,9 @@ export interface PersonalPasskey {
   origin: string
   createdAt: number
   lastUsedAt: number | null
+  /** 仅站长返回。旧登录凭证、原 API 凭证必须显式确认后才可同时用于登录和敏感操作。 */
+  scope?: 'owner' | 'login' | 'legacy'
+  lastLoginAt?: number | null
 }
 
 export type OAuthProvider = 'linuxdo' | 'github' | 'google'
@@ -556,18 +559,22 @@ export interface PersonalPasskeys {
   providers: OAuthProvider[]
 }
 
-export type SecurityAction =
+export type PersonalAction =
   | { action: 'add'; name: string }
   | { action: 'remove'; passkeyId: string }
   | { action: 'password' }
 
-type AuthenticationProof = { challenge: string; response: AuthenticationResponseJSON }
+export type PasskeyUpgrade =
+  | { action: 'migrate'; passkeyId: string }
+  | { action: 'enable'; passkeyId: string }
+export type SecurityAction = PersonalAction | PasskeyUpgrade | { action: 'disablePassword' | 'deleteAccount' }
+export type AuthenticationProof = { challenge: string; response: AuthenticationResponseJSON }
 export type IdentityCheck =
   | { password: string }
   | { proof: AuthenticationProof }
   | { oauth: { provider: OAuthProvider; code: string; redirectUri: string } }
 
-// 登录和个人凭证只使用个人接口。站长签发 API 密钥时另行发起验证。
+// 统一使用账户通行密钥。各操作独立获取挑战，只在对应的请求中提交验证结果。
 export const personalPasskeys = {
   loginOptions: () => request<PublicKeyCredentialRequestOptionsJSON>('/login/passkey/options', {
     method: 'POST', body: {}, timeout: 15000,
@@ -579,6 +586,10 @@ export const personalPasskeys = {
   options: (action: SecurityAction) => request<PublicKeyCredentialRequestOptionsJSON>('/my/passkey/options', {
     method: 'POST', body: action, timeout: 15000,
   }),
+  upgrade: ({ action, passkeyId }: PasskeyUpgrade, proof: AuthenticationProof, password?: string) =>
+    request<PersonalPasskeys>(`/my/passkey/${action}`, {
+      method: 'POST', body: { passkeyId, proof, password }, timeout: 30000,
+    }),
   registerOptions: (name: string, auth: IdentityCheck) =>
     request<PublicKeyCredentialCreationOptionsJSON>('/my/passkey/registerOptions', {
       method: 'POST', body: { name, ...auth }, timeout: 30000,
@@ -589,8 +600,13 @@ export const personalPasskeys = {
     request<PersonalPasskeys>('/my/passkey/rename', { method: 'POST', body: { passkeyId, name }, timeout: 15000 }),
   remove: (passkeyId: string, auth: IdentityCheck) =>
     request<PersonalPasskeys>('/my/passkey/remove', { method: 'POST', body: { passkeyId, ...auth }, timeout: 30000 }),
-  changePassword: (password: string, auth: IdentityCheck) => request('/my/resetPassword', {
-    method: 'PUT', body: { password, ...('password' in auth ? { currentPassword: auth.password } : auth) }, timeout: 30000,
+  changePassword: (password: string, auth: IdentityCheck | { password: string; proof: AuthenticationProof }) => request('/my/resetPassword', {
+    method: 'PUT', body: { password, ...('password' in auth
+      ? { currentPassword: auth.password, proof: 'proof' in auth ? auth.proof : undefined }
+      : auth) }, timeout: 30000,
+  }),
+  deleteAccount: (proof: AuthenticationProof) => request('/my/delete', {
+    method: 'DELETE', body: { proof }, timeout: 30000,
   }),
 }
 

@@ -1,18 +1,7 @@
-import {
-	generateAuthenticationOptions, generateRegistrationOptions,
-	verifyAuthenticationResponse, verifyRegistrationResponse,
-} from '@simplewebauthn/server';
-import { isoBase64URL, toHash } from '@simplewebauthn/server/helpers';
-import constant from '../const/constant';
-import BizError from '../error/biz-error';
-import { t } from '../i18n/i18n';
-import {
-	TTL, ALGORITHMS, deviceName, relyingParty, verifyResponse, wrongOrigin,
-	invalidPasskey as invalid, passkeyChanged as changed,
-} from '../utils/passkey-utils';
-import securityRateLimit from './security-rate-limit-service';
-import userService from './user-service';
+import passkeys from './user-passkey-service';
+import { invalidPasskey } from '../utils/passkey-utils';
 
+// 只保留旧表结构和历史数据，旧站验证原凭证后可迁移。新请求统一走个人凭证和一次性挑战。
 export const passkeySchema = [
 	`CREATE TABLE IF NOT EXISTS api_key_passkey (
 		passkey_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL,
@@ -34,150 +23,13 @@ export const passkeySchema = [
 	END`,
 ];
 
-// 验证签名和实际执行操作分别用同一组参数计算绑定值。注册和认证使用不同的用途。
-function intent(action, input) {
-	switch (action) {
-		case 'create': return [action, input.name, input.scopes, input.days];
-		case 'rotate': return [action, input.keyId, input.version];
-		case 'add': return [action, deviceName(input)];
-		case 'remove': return [action, input.passkeyId];
-		default: throw invalid();
-	}
-}
-
-async function binding(c, origin, operation) {
-	const value = JSON.stringify([c.req.header(constant.TOKEN_HEADER), origin, operation]);
-	return isoBase64URL.fromBuffer(await toHash(new TextEncoder().encode(value)));
-}
-
-async function remember(c, userId, origin, operation, options, approvedBy = null) {
-	const db = c.env.db;
-	const hash = await binding(c, origin, operation);
-	const now = Date.now();
-	await db.batch([
-		db.prepare('DELETE FROM api_key_challenge WHERE expires_at <= ?').bind(now),
-		db.prepare(`INSERT INTO api_key_challenge(challenge, user_id, binding, expires_at, user_handle, approved_by)
-			VALUES (?, ?, ?, ?, ?, ?)`).bind(options.challenge, userId, hash, now + TTL, options.user?.id ?? null, approvedBy),
-	]);
-	return options;
-}
-
-// D1 原子取走一次性挑战；即使同步型凭证的签名计数始终是 0，也不能并发重放。
-async function consume(c, userId, origin, operation, proof) {
-	if (typeof proof?.challenge !== 'string' || !proof.response?.response) throw invalid();
-	const hash = await binding(c, origin, operation);
-	const row = await c.env.db.prepare(`DELETE FROM api_key_challenge
-		WHERE challenge = ? AND user_id = ? AND binding = ? AND expires_at > ?
-		RETURNING challenge, user_handle AS userHandle, approved_by AS approvedBy`)
-		.bind(proof.challenge, userId, hash, Date.now()).first();
-	if (!row) throw invalid();
-	return row;
-}
-
 async function list(c, userId) {
-	const { results } = await c.env.db.prepare(`SELECT passkey_id AS passkeyId, name, origin,
-		created_at AS createdAt, last_used_at AS lastUsedAt FROM api_key_passkey
-		WHERE user_id = ? ORDER BY created_at`).bind(userId).all();
-	return results;
-}
-
-async function credentials(c, userId, origin) {
-	const { results } = await c.env.db.prepare(`SELECT credential_id AS id, passkey_id AS passkeyId,
-		origin, user_handle AS userHandle FROM api_key_passkey WHERE user_id = ?`).bind(userId).all();
-	if (results.some(row => row.origin !== origin)) throw wrongOrigin();
-	return results;
+	return (await passkeys.list(c, userId)).list;
 }
 
 async function options(c, userId, input) {
-	const { origin, rpID } = relyingParty(c);
-	const operation = intent(input?.action, input);
-	const existing = await credentials(c, userId, origin);
-	if (!existing.length) throw new BizError(t('passkeyRequired'), 428);
-	const allowed = existing.filter(row => input.action !== 'remove' || row.passkeyId !== input.passkeyId);
-	if (!allowed.length) throw new BizError(t('passkeyLast'), 403);
-	await securityRateLimit.consume(c, 'api-key-passkey', String(userId), 60, 60);
-	const options = await generateAuthenticationOptions({
-		rpID, timeout: TTL, userVerification: 'required', allowCredentials: allowed.map(({ id }) => ({ id })),
-	});
-	return remember(c, userId, origin, operation, options);
+	if (!['create', 'rotate'].includes(input?.action)) throw invalidPasskey();
+	return passkeys.options(c, userId, input);
 }
 
-async function verify(c, userId, action, input) {
-	const { origin, rpID } = relyingParty(c);
-	const { challenge } = await consume(c, userId, origin, intent(action, input), input.proof);
-	const { response } = input.proof;
-	if (typeof response.id !== 'string') throw invalid();
-	const row = await c.env.db.prepare(`SELECT passkey_id AS passkeyId, public_key AS publicKey, counter,
-		user_handle AS userHandle FROM api_key_passkey WHERE user_id = ? AND credential_id = ? AND origin = ?`)
-		.bind(userId, response.id, origin).first();
-	if (!row || (action === 'remove' && row.passkeyId === input.passkeyId)) throw invalid();
-	if (response.response.userHandle != null && response.response.userHandle !== row.userHandle) throw invalid();
-	const { authenticationInfo } = await verifyResponse(verifyAuthenticationResponse, {
-		response, expectedChallenge: challenge, expectedOrigin: origin, expectedRPID: rpID,
-		credential: { id: response.id, counter: row.counter, publicKey: isoBase64URL.toBuffer(row.publicKey) },
-	});
-	const updated = await c.env.db.prepare(`UPDATE api_key_passkey SET counter = ?, last_used_at = ?
-		WHERE passkey_id = ? AND user_id = ? AND counter = ? RETURNING passkey_id`)
-		.bind(authenticationInfo.newCounter, Date.now(), row.passkeyId, userId, row.counter).first();
-	if (!updated) throw invalid();
-	return row.passkeyId;
-}
-
-async function registerOptions(c, userId, input) {
-	const { origin, rpID } = relyingParty(c);
-	const name = deviceName(input);
-	const existing = await credentials(c, userId, origin);
-	let approvedBy = null;
-	if (existing.length) {
-		approvedBy = await verify(c, userId, 'add', input);
-	} else {
-		await userService.verifyOwnerPassword(c, userId, input.password);
-	}
-	const options = await generateRegistrationOptions({
-		rpName: 'K-Mail', rpID, userName: c.env.admin, userDisplayName: c.env.admin,
-		userID: existing.length ? isoBase64URL.toBuffer(existing[0].userHandle) : undefined,
-		timeout: TTL, attestationType: 'none', supportedAlgorithmIDs: ALGORITHMS,
-		authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-		excludeCredentials: existing.map(({ id }) => ({ id })),
-	});
-	return remember(c, userId, origin, ['register', name], options, approvedBy);
-}
-
-async function register(c, userId, input) {
-	const { origin, rpID } = relyingParty(c);
-	const name = deviceName(input);
-	const request = await consume(c, userId, origin, ['register', name], input.proof);
-	const { response } = input.proof;
-	const { registrationInfo } = await verifyResponse(verifyRegistrationResponse, {
-		response, expectedChallenge: request.challenge, expectedOrigin: origin, expectedRPID: rpID,
-		requireUserPresence: true, supportedAlgorithmIDs: ALGORITHMS,
-	});
-	const { credential } = registrationInfo;
-	if (!request.userHandle || credential.id !== response.id) throw invalid();
-	// 密码只允许绑定第一把。已有凭证时必须由仍然有效的 Passkey 授权，防止并发首绑或重绑。
-	const inserted = await c.env.db.prepare(`INSERT OR IGNORE INTO api_key_passkey
-		(passkey_id, user_id, name, origin, user_handle, credential_id, public_key, counter, created_at)
-		SELECT ?, user_id, ?, ?, ?, ?, ?, ?, ? FROM user
-		WHERE user_id = ? AND email COLLATE BINARY = ? AND status = 0 AND is_del = 0
-		AND ((? IS NULL AND NOT EXISTS (SELECT 1 FROM api_key_passkey WHERE user_id = ?))
-			OR EXISTS (SELECT 1 FROM api_key_passkey WHERE passkey_id = ? AND user_id = ? AND origin = ?))
-		RETURNING passkey_id`)
-		.bind(crypto.randomUUID(), name, origin, request.userHandle, credential.id,
-			isoBase64URL.fromBuffer(credential.publicKey), credential.counter, Date.now(), userId, c.env.admin,
-			request.approvedBy, userId, request.approvedBy, userId, origin).first();
-	if (!inserted) throw changed();
-	return list(c, userId);
-}
-
-async function remove(c, userId, input) {
-	if (typeof input?.passkeyId !== 'string') throw invalid();
-	const approver = await verify(c, userId, 'remove', input);
-	const removed = await c.env.db.prepare(`DELETE FROM api_key_passkey
-		WHERE user_id = ? AND passkey_id = ? AND passkey_id <> ?
-		AND EXISTS (SELECT 1 FROM api_key_passkey WHERE user_id = ? AND passkey_id = ?)
-		RETURNING passkey_id`).bind(userId, input.passkeyId, approver, userId, approver).first();
-	if (!removed) throw changed();
-	return list(c, userId);
-}
-
-export default { list, options, verify, registerOptions, register, remove };
+export default { list, options };
