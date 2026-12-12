@@ -9,6 +9,7 @@ const zh = {
 	emptyAccountId: 'accountId不能为空',
 	notEmail: '非法邮箱',
 	notExistDomain: '不存在的邮箱域名',
+	invalidLoginDomains: '请选择至少一个当前可用的邮箱域名，或选择展示全部域名',
 	isDelAccount: '该邮箱已被注销',
 	isRegAccount: '该邮箱已被注册',
 	accountLimit: '添加邮箱数量到达限制',

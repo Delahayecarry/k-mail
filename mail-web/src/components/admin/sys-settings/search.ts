@@ -31,6 +31,7 @@ const oauth = (key: string, name: string): SearchEntry => ({
 export const SEARCH_ENTRIES: SearchEntry[] = [
   { id: 'register', section: 'general', group: 'access', label: 'websiteReg', hint: 'websiteRegHint', keywords: 'register signup' },
   { id: 'loginDomain', section: 'general', group: 'access', label: 'loginDomain', hint: 'loginDomainHint' },
+  { id: 'loginDomains', section: 'general', group: 'access', label: 'loginDomains', hint: 'loginDomainsHint', keywords: '登录域名 登录页域名 默认域名 邮箱后缀 下拉框 login domain dropdown default signup oauth' },
   { id: 'regKey', section: 'general', group: 'access', label: 'regKey', hint: 'regKeyHint', keywords: 'invite 邀请码' },
   { id: 'addEmail', section: 'general', group: 'mailboxPolicy', label: 'addAccount', hint: 'addAccountHint' },
   { id: 'manyEmail', section: 'general', group: 'mailboxPolicy', label: 'multipleEmail', hint: 'multipleEmailDesc' },

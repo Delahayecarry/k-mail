@@ -23,6 +23,8 @@ export interface WebsiteConfig {
   background?: string | null
   loginOpacity?: number
   loginDomain?: number
+  /** 登录、注册和第三方绑定展示的后缀。空数组表示手输完整地址。 */
+  loginDomains?: string[]
   notice?: number
   noticeTitle?: string
   noticeContent?: string

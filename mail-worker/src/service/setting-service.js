@@ -8,7 +8,7 @@ import constant from '../const/constant';
 import BizError from '../error/biz-error';
 import {t} from '../i18n/i18n'
 import verifyRecordService from './verify-record-service';
-import userContext from '../security/user-context';
+import { getSessionUser } from '../security/user-context';
 import domainUtils from '../utils/domain-uitls';
 import { parseProviders, translateAvailable } from '../utils/translate-utils';
 import translateCacheService, { normalizeCacheDays } from './translate-cache-service';
@@ -17,6 +17,46 @@ import subWorkerStore from '../utils/sub-worker-store';
 import { hasSendflareToken, listSendflareTokens, setSendflareTokens } from './sendflare-token-service';
 
 const normalizeDomain = domain => String(domain || '').trim().replace(/^@/, '').toLowerCase();
+
+// 旧站在刷新设置缓存或首次保存展示范围时自动补列，访客访问不需要查询表结构。
+const loginDomainsReady = new WeakSet();
+async function ensureLoginDomains(db) {
+	if (loginDomainsReady.has(db)) return;
+	const hasColumn = async () => (await db.prepare('PRAGMA table_info(setting)').all())
+		.results.some(col => col.name === 'login_domains');
+	if (!await hasColumn()) {
+		try {
+			await db.prepare('ALTER TABLE setting ADD COLUMN login_domains TEXT').run();
+		} catch (error) {
+			// 仅忽略并发升级时另一实例已经补好列的情况。
+			if (!await hasColumn()) throw error;
+		}
+	}
+	loginDomainsReady.add(db);
+}
+
+// null 跟随全部域名，明确选择的列表按保存顺序展示，首个有效项为默认域名。
+function normalizeLoginDomains(input, domains) {
+	if (input === null) return null;
+	const invalid = () => new BizError(t('invalidLoginDomains'), 400);
+	if (!Array.isArray(input) || !input.length) throw invalid();
+	const available = new Set(domains);
+	const selected = new Set();
+	for (const item of input) {
+		const domain = typeof item === 'string' ? normalizeDomain(item) : '';
+		if (!domain || !available.has(domain)) throw invalid();
+		selected.add('@' + domain);
+	}
+	return [...selected];
+}
+
+function visibleLoginDomains(setting) {
+	if (setting.loginDomain === 1) return [];
+	if (setting.loginDomains == null) return setting.domainList;
+	const available = new Set(setting.domainList);
+	// 子站停用或域名被移除时只隐藏失效项，即使全部失效也不回退到展示全部。
+	return Array.isArray(setting.loginDomains) ? setting.loginDomains.filter(item => available.has(item)) : [];
+}
 
 /** 部署变量 domain：JSON 字符串或数组；格式不对时抛错，提示检查部署配置 */
 function parseEnvDomains(raw) {
@@ -45,6 +85,7 @@ function mergeDomains(c, setting) {
 const settingService = {
 
 	async refresh(c) {
+		await ensureLoginDomains(c.env.db);
 		const settingRow = await orm(c).select().from(setting).get();
 		settingRow.resendTokens = JSON.parse(settingRow.resendTokens);
 		settingRow.translateProviders = parseProviders(settingRow.translateProviders);
@@ -77,6 +118,7 @@ const settingService = {
 		}
 		setting.envDomains = envDomains;
 		setting.domainList = domains.map(item => '@' + item);
+		setting.loginDomains ??= null;
 
 		let projectLink = c.env.project_link;
 		if (typeof projectLink === 'string' && projectLink === 'false') {
@@ -185,6 +227,13 @@ const settingService = {
 			if (Object.keys(params).length !== 1) throw new BizError(t('sendflareTokenInvalid'), 400);
 			return setSendflareTokens(c, params.sendflareTokens, await this.domains(c));
 		}
+		if (Object.hasOwn(params, 'loginDomains')) {
+			if (Object.keys(params).length !== 1) throw new BizError(t('invalidLoginDomains'), 400);
+			const loginDomains = normalizeLoginDomains(params.loginDomains, await this.domains(c));
+			await ensureLoginDomains(c.env.db);
+			await orm(c).update(setting).set({ loginDomains }).run();
+			return this.refresh(c);
+		}
 		const settingData = await this.query(c);
 		let resendTokens = { ...settingData.resendTokens, ...params.resendTokens };
 		Object.keys(resendTokens).forEach(domain => {
@@ -221,7 +270,7 @@ const settingService = {
 			params.translateCacheDays = normalizeCacheDays(params.translateCacheDays);
 		}
 
-		await orm(c).update(setting).set({ ...params }).returning().get();
+		await orm(c).update(setting).set({ ...params }).run();
 		await this.refresh(c);
 
 		// 缩短缓存天数后立即清掉已超期的缓存
@@ -286,7 +335,9 @@ const settingService = {
 	async websiteConfig(c) {
 
 		const settingRow = await this.getBase(c);
-		const token = await userContext.getToken(c);
+		const loginDomains = visibleLoginDomains(settingRow);
+		const restricted = settingRow.loginDomain === 1 || settingRow.loginDomains != null;
+		const sessionUser = restricted && await getSessionUser(c.env, c.req.header(constant.TOKEN_HEADER));
 
 		return {
 			register: settingRow.register,
@@ -302,7 +353,8 @@ const settingService = {
 			siteKey: settingRow.siteKey,
 			background: settingRow.background,
 			loginOpacity: settingRow.loginOpacity,
-			domainList: settingRow.loginDomain === 1 && !token ? [] : settingRow.domainList,
+			domainList: sessionUser ? settingRow.domainList : loginDomains,
+			loginDomains,
 			regKey: settingRow.regKey,
 			regVerifyOpen: settingRow.regVerifyOpen,
 			addVerifyOpen: settingRow.addVerifyOpen,

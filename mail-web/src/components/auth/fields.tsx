@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { AtSign } from 'lucide-react'
+import type { WebsiteConfig } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Select } from '@/components/ui'
 
@@ -9,10 +11,15 @@ export const fieldIconClass =
 export const fieldInputClass =
   'h-full min-w-0 flex-1 bg-transparent px-3 text-sm text-fg placeholder:text-fg-3 focus:outline-none'
 
-/**
- * 拼出完整邮箱：隐藏域名（loginDomain = 1）时用户直接输入完整邮箱；
- * 否则输入里已带 @ 也按完整邮箱处理，不带则拼上所选域名。
- */
+/** 登录页与后台预览共用展示列表，只有旧版接口缺字段时才使用 domainList。 */
+export function useLoginDomain(config: WebsiteConfig) {
+  const domains = config.loginDomain === 1 ? [] : config.loginDomains ?? config.domainList ?? []
+  const [selected, setDomain] = useState('')
+  const domain = selected && domains.includes(selected) ? selected : domains[0] || ''
+  return { domains, domain, setDomain, hideDomain: !domain }
+}
+
+/** 手输的完整邮箱不受展示列表限制。 */
 export function toFullEmail(input: string, domain: string, hideDomain: boolean): string {
   const v = input.trim()
   return hideDomain || v.includes('@') ? v : `${v}${domain}`

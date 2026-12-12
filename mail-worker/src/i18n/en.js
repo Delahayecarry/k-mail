@@ -9,6 +9,7 @@ const en = {
 	emptyAccountId: 'accountId cannot be empty',
 	notEmail: 'Invalid email',
 	notExistDomain: 'Email domain does not exist',
+	invalidLoginDomains: 'Select at least one available email domain or choose to display all domains.',
 	isDelAccount: 'This Email has been deleted',
 	isRegAccount: 'This Email is already registered',
 	accountLimit: 'Email address limit reached',

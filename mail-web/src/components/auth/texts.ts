@@ -2,7 +2,7 @@ import type { Lang } from '@/lib/i18n'
 
 const dict = {
   zh: {
-    emailAccount: '邮箱账号',
+    emailAccount: '完整邮箱地址',
     emptyEmail: '邮箱不能为空',
     notEmail: '输入的邮箱不合法',
     emptyPwd: '密码不能为空',
@@ -29,7 +29,7 @@ const dict = {
     close: '关闭',
   },
   en: {
-    emailAccount: 'Email address',
+    emailAccount: 'Full email address',
     emptyEmail: 'Email cannot be empty',
     notEmail: 'Invalid email',
     emptyPwd: 'Password cannot be empty',

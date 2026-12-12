@@ -37,6 +37,7 @@ import {
   fieldIconClass,
   fieldInputClass,
   toFullEmail,
+  useLoginDomain,
 } from '@/components/auth/fields'
 import { cvtR2Url, getEmailName, isEmail, isVerifyRequired } from '@/components/auth/verify'
 import { useTurnstileGate } from '@/components/auth/useTurnstileGate'
@@ -507,15 +508,9 @@ export function LoginScreen({
   const at = (k: Parameters<typeof authText>[1], v?: Record<string, string | number>) =>
     authText(lang, k, v)
 
-  const hideDomain = config.loginDomain === 1
-  const domains = config.domainList?.length
-    ? config.domainList
-    : hideDomain
-      ? []
-      : ['@example.com']
+  const { domains, domain, setDomain, hideDomain } = useLoginDomain(config)
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [prefix, setPrefix] = useState('')
-  const [domain, setDomain] = useState(domains[0] || '')
   const [password, setPassword] = useState('')
   const [confirmPwd, setConfirmPwd] = useState('')
   const [showPwd, setShowPwd] = useState(false)
@@ -1242,7 +1237,7 @@ export function LoginScreen({
             >
               <LiveInboxShowcase
                 lang={lang}
-                sampleDomain={domains[0] || '@example.com'}
+                sampleDomain={domains[0] || '@••••••'}
                 reducedMotion={prefersReducedMotion}
               />
             </motion.div>

@@ -76,8 +76,10 @@ function AppShell() {
   }, [])
 
   const refreshConfig = useCallback(async () => {
+    const id = bootId.current
     try {
       const cfg = await api.getWebsiteConfig()
+      if (id !== bootId.current) return
       setConfig(cfg)
       document.title = cfg.title || 'K-Mail'
     } catch (err) {
@@ -85,13 +87,18 @@ function AppShell() {
     }
   }, [])
 
+  // 登录态变化时重新获取配置，避免登录页沿用工作台的全量域名。
+  const reloadSession = useCallback(() => {
+    setUser(null)
+    void bootstrap()
+  }, [bootstrap])
+
   useEffect(() => {
-    setUnauthorizedHandler(() => setUser(null))
+    setUnauthorizedHandler(reloadSession)
     void bootstrap()
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea !== localStorage || (event.key !== 'token' && event.key !== null)) return
-      setUser(null)
-      void bootstrap()
+      reloadSession()
     }
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) void bootstrap()
@@ -102,7 +109,7 @@ function AppShell() {
       window.removeEventListener('storage', onStorage)
       window.removeEventListener('pageshow', onPageShow)
     }
-  }, [bootstrap])
+  }, [bootstrap, reloadSession])
 
   const noticePendingRef = useRef(false)
   useEffect(() => {
@@ -122,13 +129,14 @@ function AppShell() {
   }
 
   const handleLogout = async () => {
+    const token = localStorage.getItem('token')
     try {
       await api.logout()
     } catch {
       // ignore
     }
-    localStorage.removeItem('token')
-    setUser(null)
+    if (token === localStorage.getItem('token')) localStorage.removeItem('token')
+    reloadSession()
   }
 
   return (

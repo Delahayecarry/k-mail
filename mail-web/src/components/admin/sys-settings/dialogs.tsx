@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { http } from '@/lib/api'
 import { Button, Input } from '@/components/ui'
 import { cn } from '@/lib/utils'
-import { Field, Select, Switch, Textarea, TableState, Table, THead, TH, TBody, TR, TD, IconAction } from '../kit'
+import { Checkbox, Field, SearchInput, Select, Switch, Textarea, TableState, Table, THead, TH, TBody, TR, TD, IconAction } from '../kit'
 import { fmt, type Tt } from './dict'
 import {
   DialogFooter,
@@ -70,6 +70,124 @@ export function TitleForm({ setting, saving, onSave, tt, canSet }: BaseProps) {
         </Button>
       </DialogFooter>
     </form>
+  )
+}
+
+/* -------------------------------- 登录页展示域名 -------------------------------- */
+
+export function LoginDomainsForm({ setting, saving, onSave, tt, canSet }: BaseProps) {
+  const domains = setting.domainList
+  const available = new Set(domains)
+  const removed = (setting.loginDomains ?? []).filter(domain => !available.has(domain))
+  const [mode, setMode] = useState<'all' | 'selected'>(setting.loginDomains == null ? 'all' : 'selected')
+  const [draft, setDraft] = useState(setting.loginDomains ?? [])
+  const [query, setQuery] = useState('')
+  const all = mode === 'all'
+  const disabled = saving || !canSet
+  const selected = all ? domains : draft.filter(domain => available.has(domain))
+  const checked = new Set(selected)
+  const keyword = query.trim().toLowerCase()
+  const visible = domains.filter(domain => domain.toLowerCase().includes(keyword))
+  const matched = visible.filter(domain => checked.has(domain)).length
+  const needsSelection = !all && !selected.length
+
+  // 批量操作只影响搜索结果，保留之前的选择顺序和默认域名。
+  const toggle = (items: string[], on: boolean) => {
+    if (on) return setDraft([...selected, ...items.filter(domain => !checked.has(domain))])
+    const changed = new Set(items)
+    setDraft(selected.filter(domain => !changed.has(domain)))
+  }
+  const submit = () => {
+    if (disabled || needsSelection) return
+    void onSave({ loginDomains: all ? null : selected })
+  }
+
+  return (
+    <>
+      <div className="space-y-3">
+        {setting.loginDomain === 1 && (
+          <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            {tt('loginDomainsHidden')}
+          </p>
+        )}
+        <Segmented
+          value={mode}
+          onChange={setMode}
+          disabled={disabled}
+          options={[
+            { value: 'all', label: tt('loginDomainsAll') },
+            { value: 'selected', label: tt('loginDomainsSelected') },
+          ]}
+        />
+        {all && <p className="text-xs leading-relaxed text-fg-3">{tt('loginDomainsAuto')}</p>}
+        {removed.length > 0 && (
+          <div className="text-xs text-amber-700 dark:text-amber-300">
+            {tt('loginDomainsRemoved')}
+            <p className="mt-1 max-h-14 overflow-y-auto break-all font-mono">{removed.join(', ')}</p>
+          </div>
+        )}
+        <SearchInput value={query} onChange={setQuery} placeholder={tt('domainsSearch')} className="sm:w-full" />
+        <div className="overflow-hidden rounded-xl border border-line">
+          {!all && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-2 px-3 py-2">
+              <Checkbox
+                label={tt(keyword ? 'loginDomainsSelectMatches' : 'loginDomainsSelectAll')}
+                checked={visible.length > 0 && matched === visible.length}
+                indeterminate={matched > 0 && matched < visible.length}
+                disabled={disabled || !visible.length}
+                onChange={on => toggle(visible, on)}
+              />
+              <span className="text-xs tabular-nums text-fg-3" role="status">
+                {fmt(tt('loginDomainsCount'), { n: selected.length, total: domains.length })}
+              </span>
+            </div>
+          )}
+          <div className="max-h-[36vh] divide-y divide-line overflow-y-auto">
+            {!visible.length && (
+              <div className="py-6 text-center text-xs text-fg-3">{tt(domains.length ? 'domainsEmpty' : 'noDomains')}</div>
+            )}
+            {visible.map(domain => {
+              const label = <span title={domain} className="min-w-0 truncate font-mono text-[13px]">{domain}</span>
+              return (
+                <div key={domain} className="flex min-h-10 items-center gap-2 px-3 py-1 hover:bg-surface-2/50">
+                  {all ? label : (
+                    <Checkbox
+                      className="min-w-0 flex-1 py-1"
+                      label={label}
+                      checked={checked.has(domain)}
+                      disabled={disabled}
+                      onChange={on => toggle([domain], on)}
+                    />
+                  )}
+                  {domain === selected[0] ? (
+                    <span className="ml-auto shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-xs text-accent-ink">
+                      {tt('loginDomainsDefault')}
+                    </span>
+                  ) : !all && canSet && checked.has(domain) && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 shrink-0 px-2"
+                      disabled={saving}
+                      onClick={() => setDraft([domain, ...selected.filter(item => item !== domain)])}
+                    >
+                      {tt('loginDomainsMakeDefault')}
+                    </Button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+      {canSet && (
+        <DialogFooter left={needsSelection && (
+          <span className="text-xs text-amber-600 dark:text-amber-400">{tt('loginDomainsRequired')}</span>
+        )}>
+          <SaveButton saving={saving} disabled={needsSelection} onClick={submit} tt={tt} />
+        </DialogFooter>
+      )}
+    </>
   )
 }
 

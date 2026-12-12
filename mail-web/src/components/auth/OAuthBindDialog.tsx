@@ -5,7 +5,7 @@ import { api, ApiError, type WebsiteConfig } from '@/lib/api'
 import { getText, type Lang } from '@/lib/i18n'
 import { Button, Modal } from '@/components/ui'
 import { authText } from './texts'
-import { EmailField, fieldClass, fieldIconClass, fieldInputClass, toFullEmail } from './fields'
+import { EmailField, fieldClass, fieldIconClass, fieldInputClass, toFullEmail, useLoginDomain } from './fields'
 import { getEmailName, isEmail } from './verify'
 
 /** 第三方账号首次登录时注册并绑定邮箱，对应 mail-vue 登录页的 bind-dialog */
@@ -25,10 +25,8 @@ export function OAuthBindDialog({
   onAuthenticated: (token: string) => void
 }) {
   const at = (k: Parameters<typeof authText>[1], v?: Record<string, string | number>) => authText(lang, k, v)
-  const hideDomain = config.loginDomain === 1
-  const domains = config.domainList || []
+  const { domains, domain, setDomain, hideDomain } = useLoginDomain(config)
   const [email, setEmail] = useState('')
-  const [domain, setDomain] = useState(domains[0] || '')
   const [code, setCode] = useState('')
   const [loading, setLoading] = useState(false)
 

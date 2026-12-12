@@ -57,6 +57,8 @@ export interface SettingData {
   notice: number
   noRecipient: number
   loginDomain: number
+  /** null 或未设置时展示全部，所选列表首项为默认域名。 */
+  loginDomains?: string[] | null
   bucket: string
   region: string
   endpoint: string

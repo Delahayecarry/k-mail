@@ -524,6 +524,7 @@ const dbInit = {
 						notice INTEGER NOT NULL DEFAULT 0,
 						no_recipient INTEGER NOT NULL DEFAULT 1,
 						login_domain INTEGER NOT NULL DEFAULT 0,
+						login_domains TEXT,
 						bucket TEXT NOT NULL DEFAULT '',
 						region TEXT NOT NULL DEFAULT '',
 						endpoint TEXT NOT NULL DEFAULT '',

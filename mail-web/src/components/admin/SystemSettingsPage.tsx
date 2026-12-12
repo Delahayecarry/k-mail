@@ -74,6 +74,7 @@ import {
   EmailPrefixForm,
   ForwardEmailForm,
   ForwardRulesForm,
+  LoginDomainsForm,
   NoticeForm,
   OAuthForm,
   S3Form,
@@ -96,6 +97,7 @@ type DialogState =
   | {
       type:
         | 'title'
+        | 'loginDomains'
         | 'emailPrefix'
         | 'background'
         | 'blacklist'
@@ -611,6 +613,13 @@ export default function SystemSettingsPage({
     switch (dialog.type) {
       case 'title':
         return { title: tt('changeTitle'), body: <TitleForm {...base} /> }
+      case 'loginDomains':
+        return {
+          title: tt('loginDomains'),
+          desc: tt('loginDomainsDesc'),
+          width: 'max-w-lg',
+          body: <LoginDomainsForm {...base} />,
+        }
       case 'emailPrefix':
         return {
           title: tt('emailPrefix'),
@@ -780,6 +789,8 @@ export default function SystemSettingsPage({
 
   const dlg = renderDialog()
   const s = setting
+  const availableDomains = new Set(s.domainList)
+  const loginDomains = s.loginDomains?.filter(domain => availableDomains.has(domain)) ?? s.domainList
   const deliveryRow = (field: TokenField) => {
     const { row, label, hint } = DELIVERY_PROVIDERS[field]
     const count = Object.keys(s[field] || {}).length
@@ -926,6 +937,18 @@ export default function SystemSettingsPage({
                 </SysRow>
                 <SysRow id="loginDomain" label={tt('loginDomain')} hint={tt('loginDomainHint')}>
                   {sw('loginDomain', 1, 0)}
+                </SysRow>
+                <SysRow id="loginDomains" label={tt('loginDomains')} hint={tt(s.loginDomain === 1 ? 'loginDomainsHidden' : 'loginDomainsHint')}>
+                  <span
+                    className={cn('max-w-48 truncate text-xs text-fg-3', !loginDomains.length && 'text-amber-600 dark:text-amber-400')}
+                    title={loginDomains[0]}
+                  >
+                    {s.loginDomains == null
+                      ? tt('loginDomainsAll')
+                      : fmt(tt('loginDomainsCount'), { n: loginDomains.length, total: availableDomains.size })}
+                    {loginDomains[0] && ` · ${tt('loginDomainsDefault')} ${loginDomains[0]}`}
+                  </span>
+                  {configBtn(() => openDialog({ type: 'loginDomains' }), tt(canSet ? 'configure' : 'view'))}
                 </SysRow>
                 <SysRow id="regKey" label={tt('regKey')} hint={tt('regKeyHint')}>
                   <Select
