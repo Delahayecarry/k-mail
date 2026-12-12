@@ -18,6 +18,30 @@ const methodColors = {
   DELETE: 'bg-red-500/10 text-red-600 dark:text-red-300',
 }
 
+export function ScopeTabs({ t, group, onSelect, selected, hideEmpty }: {
+  t: KeyText
+  group: ApiKeyGroup
+  onSelect: (group: ApiKeyGroup) => void
+  selected: ApiKeyScope[]
+  hideEmpty?: boolean
+}) {
+  return (
+    <div role="group" aria-label={t('groups')} className="flex shrink-0 gap-0.5 overflow-x-auto border-b border-line bg-surface-2 p-1">
+      {groups.map(({ id, scopes }) => {
+        const count = scopes.filter(s => selected.includes(s)).length
+        if (hideEmpty && !count) return null
+        return (
+          <button type="button" key={id} aria-pressed={id === group} onClick={() => onSelect(id)}
+            className={cn('h-7.5 min-w-max flex-1 cursor-pointer whitespace-nowrap rounded-lg px-1 text-[11px] sm:text-xs',
+              id === group ? 'bg-surface font-semibold text-fg shadow-card' : 'text-fg-2 hover:text-fg')}>
+            {t(id)}{count > 0 && <span className="ml-1 font-semibold tabular-nums text-accent-ink">{count}</span>}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 export function EndpointLine({ scope, t, checked, onChange }: {
   scope: ApiKeyScope
   t: KeyText
@@ -38,7 +62,8 @@ export function EndpointLine({ scope, t, checked, onChange }: {
       <span className={cn('ml-auto rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold', methodColors[method])}>
         {method}
       </span>
-      <code className={cn('w-full text-[11px] font-normal text-fg-3 min-[500px]:w-[190px]', onChange && 'max-[499px]:pl-6')}>
+      <code className={cn('w-full text-[11px] font-normal text-fg-3 min-[500px]:w-[190px]',
+        onChange ? 'max-[499px]:pl-6' : 'min-[370px]:max-[500px]:w-[22ch]')}>
         /api{path}
       </code>
     </Row>
@@ -148,18 +173,7 @@ export function KeyEditor({ t, owner, source, edit, focusScope, saving, onSave, 
             })}
           </div>
           <div className="overflow-hidden rounded-xl border border-line-strong">
-            <div role="group" aria-label={t('groups')} className="flex gap-0.5 overflow-x-auto border-b border-line bg-surface-2 p-1">
-              {groups.map(({ id, scopes }) => {
-                const count = countIn(scopes)
-                return (
-                  <button type="button" key={id} aria-pressed={id === group} onClick={() => setGroup(id)}
-                    className={cn('h-7.5 min-w-max flex-1 cursor-pointer whitespace-nowrap rounded-lg px-1 text-[11px] sm:text-xs',
-                      id === group ? 'bg-surface font-semibold text-fg shadow-card' : 'text-fg-2 hover:text-fg')}>
-                    {t(id)}{count > 0 && <span className="ml-1 font-semibold tabular-nums text-accent-ink">{count}</span>}
-                  </button>
-                )
-              })}
-            </div>
+            <ScopeTabs t={t} group={group} onSelect={setGroup} selected={selected} />
             <div className="border-b border-line px-3 py-1.5">
               <BulkSelection count={countIn(visible)} total={visible.length} t={t} onChange={checked => toggle(visible, checked)} />
             </div>

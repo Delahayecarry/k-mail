@@ -65,6 +65,7 @@ export function Modal({
   children,
   maxWidth = 'max-w-md',
   anchorHeight,
+  panelClassName,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -75,6 +76,7 @@ export function Modal({
   maxWidth?: string
   /** 使用固定的参考高度定位上沿，切换不等高的选项页时控件不会上下移动。 */
   anchorHeight?: number
+  panelClassName?: string
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -105,7 +107,7 @@ export function Modal({
                 exit={{ opacity: 0, scale: 0.98, y: 4 }}
                 transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.85 }}
                 // 内容超出屏幕高度时在弹窗内滚动（小屏、软键盘弹起时）
-                className="rc-frosted-popover relative max-h-[calc(100dvh-2rem)] overflow-y-auto overflow-x-hidden overscroll-contain rounded-[22px] p-4 sm:p-5"
+                className={cn('rc-frosted-popover relative max-h-[calc(100dvh-2rem)] overflow-y-auto overflow-x-hidden overscroll-contain rounded-[22px] p-4 sm:p-5', panelClassName)}
                 style={anchorHeight ? { maxHeight: `min(${anchorHeight}px, 100dvh - 2rem)` } : undefined}
               >
                 <div className="mb-4 flex items-start justify-between gap-4 sm:mb-5">

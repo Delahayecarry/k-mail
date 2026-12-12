@@ -1,9 +1,10 @@
+import { useState } from 'react'
 import dayjs from 'dayjs'
 import { Ban, Copy, Inbox, KeyRound, MoreHorizontal, Pause, Pencil, Play, RefreshCw, Send, Terminal, Ticket, Users } from 'lucide-react'
 import { Button, Dropdown, DropdownContent, DropdownItem, DropdownSeparator, DropdownTrigger, Modal } from '@/components/ui'
 import { cn } from '@/lib/utils'
 import { Badge } from '../kit'
-import { EndpointLine } from './KeyEditor'
+import { EndpointLine, ScopeTabs } from './KeyEditor'
 import { API_KEY_ROUTES, API_KEY_SCOPES, groups, keyActions, keyStatus, type ApiKey, type KeyAction } from './model'
 import type { KeyText } from './text'
 
@@ -64,20 +65,30 @@ function expiry(item: ApiKey, t: KeyText) {
   return dayjs(item.expiresAt).format('YYYY-MM-DD')
 }
 
-function KeyMenu({ item, t, onAction, busy }: { item: ApiKey; t: KeyText; onAction: OnAction; busy: boolean }) {
+function KeyMenu({ item, t, onAction, busy, manageOnly }: {
+  item: ApiKey
+  t: KeyText
+  onAction: OnAction
+  busy?: boolean
+  manageOnly?: boolean
+}) {
+  const actions = keyActions(item).filter(a => !manageOnly || ['pause', 'resume', 'rotate', 'revoke'].includes(a))
+  if (!actions.length) return null
   return (
     <Dropdown>
       <DropdownTrigger asChild>
-        <Button size="icon" variant="ghost" disabled={busy} className="size-8" aria-label={`${t('manage')} ${item.name}`}>
+        <Button size="sm" variant="ghost" disabled={busy} title={t('manage')} aria-label={`${t('manage')} ${item.name}`}
+          className={manageOnly ? 'px-2 max-[540px]:size-9' : 'size-8 p-0'}>
           <MoreHorizontal className="size-4" />
+          {manageOnly && <span className="max-[540px]:hidden">{t('manage')}</span>}
         </Button>
       </DropdownTrigger>
-      <DropdownContent>
-        {keyActions(item).map(action => {
+      <DropdownContent align={manageOnly ? 'start' : 'end'}>
+        {actions.map((action, index) => {
           const Icon = icons[action]
           return (
             <div key={action}>
-              {['pause', 'resume', 'revoke'].includes(action) && <DropdownSeparator />}
+              {index > 0 && ['pause', 'resume', 'revoke'].includes(action) && <DropdownSeparator />}
               <DropdownItem danger={action === 'revoke'} onSelect={() => onAction(item, action)}>
                 <Icon className="size-4" />{t(action)}
               </DropdownItem>
@@ -137,6 +148,10 @@ export function KeyDetails({ item, t, owner, onAction, onClose }: {
   onClose: () => void
 }) {
   const actions = keyActions(item)
+  const [group, setGroup] = useState(API_KEY_ROUTES[item.scopes[0]].group)
+  // 少量权限直接展示，长列表按编辑器的接口分组查看。
+  const grouped = item.scopes.length > 5 && item.scopes.some(s => API_KEY_ROUTES[s].group !== group)
+  const visible = grouped ? item.scopes.filter(s => API_KEY_ROUTES[s].group === group) : item.scopes
   const fields = [
     [t('owner'), owner], [t('created'), dateTime(item.createdAt)],
     [t('lastUsed'), item.lastUsedAt ? dateTime(item.lastUsedAt) : t('never')],
@@ -144,35 +159,36 @@ export function KeyDetails({ item, t, owner, onAction, onClose }: {
   ]
   return (
     <Modal open onOpenChange={open => { if (!open) onClose() }} title={item.name} description={item.hint}
-      maxWidth="max-w-[490px] [overflow-wrap:anywhere]" icon={<KeyRound className="size-5" />}>
-      <dl className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface-2/60 p-3">
+      maxWidth="max-w-[540px] [overflow-wrap:anywhere]" icon={<KeyRound className="size-5" />}
+      panelClassName="flex flex-col [@media(max-height:440px)]:py-2" anchorHeight={grouped ? 600 : undefined}>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-xl border border-line bg-surface-2/60 px-3 py-2.5 max-[360px]:grid-cols-1 [@media(max-height:440px)]:py-1">
         {fields.map(([name, value]) => (
-          <div key={name}><dt className="mb-1 text-xs text-fg-3">{name}</dt><dd className="text-[12.5px] font-medium text-fg">{value}</dd></div>
+          <div key={name} className="flex items-baseline gap-2 min-[360px]:max-[540px]:block">
+            <dt className="shrink-0 text-xs text-fg-3">{name}</dt>
+            <dd className="text-[12.5px] font-medium tabular-nums text-fg">{value}</dd>
+          </div>
         ))}
       </dl>
-      <div className="mb-2 mt-4 flex flex-wrap items-center gap-2">
+      <div className="mb-2 mt-4 flex flex-wrap items-center gap-2 [@media(max-height:440px)]:mt-2">
         <b className="text-[13px] font-medium">{t('scopes')} · {item.scopes.length}</b>
         <KeyStatus item={item} t={t} />
         <button type="button" onClick={() => onAction(item, 'preview')} className="ml-auto inline-flex cursor-pointer items-center gap-1 text-xs text-accent-ink">
           <Terminal className="size-3.5" />{t('preview')}
         </button>
       </div>
-      <div className="divide-y divide-line rounded-xl border border-line">
-        {item.scopes.map(scope => <EndpointLine key={scope} scope={scope} t={t} />)}
+      <div className={cn('flex flex-col overflow-hidden rounded-xl border border-line', visible.length > 2 ? 'min-h-28' : 'shrink-0')}>
+        {grouped && <ScopeTabs t={t} group={group} onSelect={setGroup} selected={item.scopes} hideEmpty />}
+        <div key={group} className="divide-y divide-line overflow-y-auto">
+          {visible.map(scope => <EndpointLine key={scope} scope={scope} t={t} />)}
+        </div>
       </div>
-      <div className="mt-3 flex flex-wrap">
-        {actions.filter(a => ['pause', 'resume', 'rotate', 'revoke'].includes(a)).map(action => {
-          const Icon = icons[action]
-          return <Button key={action} size="sm" variant="ghost" onClick={() => onAction(item, action)}
-            className={cn('px-2', action === 'revoke' && 'text-red-600 hover:text-red-600 dark:text-red-400')}>
-            <Icon className="size-3.5" />{t(action)}
-          </Button>
-        })}
-      </div>
-      <div className="mt-4 flex flex-wrap justify-end gap-2 border-t border-line pt-3">
-        <Button variant="ghost" onClick={onClose}>{t('close')}</Button>
-        <Button onClick={() => onAction(item, 'clone')}>{t('clone')}</Button>
-        {actions.includes('edit') && <Button variant="primary" onClick={() => onAction(item, 'edit')}>{t('edit')}</Button>}
+      <div className="mt-4 flex items-center gap-1 border-t border-line pt-3 [@media(max-height:440px)]:mt-2">
+        <KeyMenu item={item} t={t} onAction={onAction} manageOnly />
+        <div className="ml-auto flex flex-wrap justify-end gap-2 max-[540px]:gap-1 max-[540px]:[&>button]:px-2 max-[540px]:[&>button]:text-xs">
+          <Button variant="ghost" className="max-[540px]:hidden" onClick={onClose}>{t('close')}</Button>
+          <Button onClick={() => onAction(item, 'clone')}>{t('clone')}</Button>
+          {actions.includes('edit') && <Button variant="primary" onClick={() => onAction(item, 'edit')}>{t('edit')}</Button>}
+        </div>
       </div>
     </Modal>
   )
