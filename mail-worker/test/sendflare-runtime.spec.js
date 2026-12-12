@@ -42,7 +42,9 @@ beforeAll(async () => {
 			return requests.length === 1 ? upstream : new Response(null, { status: 500 });
 		}
 	}));
-});
+	// 在初始化阶段等 workerd 就绪，避免冷启动占用单项测试的超时额度，导致请求跨用例串入。
+	await worker.ready;
+}, 30_000);
 
 beforeEach(() => { requests.length = 0; });
 afterAll(async () => { await worker?.dispose(); });
