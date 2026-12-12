@@ -272,6 +272,7 @@ export function Workspace({
   const emailsRef = useRef(emails)
   emailsRef.current = emails
   const [selectedEmailId, setSelectedEmailId] = useState<number | null>(initialLocation.tab === 'trash' ? null : initialLocation.mail)
+  const [openedNotification, setOpenedNotification] = useState<EmailItem | null>(null)
   const [selectedTrashId, setSelectedTrashId] = useState<number | null>(initialLocation.tab === 'trash' ? initialLocation.mail : null)
   const [trashRevision, setTrashRevision] = useState(0)
   const refreshTrash = () => setTrashRevision(n => n + 1)
@@ -428,10 +429,15 @@ export function Workspace({
     return onlyUnread ? emails.filter(e => e.unread === 0) : emails
   }, [emails, onlyUnread])
 
+  // 点击通知时对应邮箱可能还没加载，先用通知摘要按 ID 打开正文。
   const selectedEmail = useMemo(
-    () => emails.find((e) => e.emailId === selectedEmailId) || null,
-    [emails, selectedEmailId]
+    () => emails.find(e => e.emailId === selectedEmailId)
+      ?? (openedNotification?.emailId === selectedEmailId ? openedNotification : null),
+    [emails, selectedEmailId, openedNotification]
   )
+  useEffect(() => {
+    if (openedNotification && selectedEmail !== openedNotification) setOpenedNotification(null)
+  }, [openedNotification, selectedEmail])
   // 小屏阅读邮件时详情占满整个工作区，收起上方的邮箱栏和筛选栏
   const mobileReading = tab === 'trash'
     ? selectedTrashId !== null
@@ -933,7 +939,11 @@ export function Workspace({
     ready: !loadingEmails && !listPending,
     generation: emailRequestRef.current,
     cursor: latestEmailIdRef,
-    notify: item => showMailToast(item, lang, mail => markEmailReadRef.current(mail)),
+    items: emails,
+    notify: item => showMailToast(item, lang,
+      mail => toastActions.current.read(mail),
+      mail => toastActions.current.open(mail)
+    ),
     merge: latest => {
       const known = new Set(emailsRef.current.map(m => m.emailId))
       for (const id of pendingEmailDeletesRef.current) known.add(id)
@@ -1028,8 +1038,27 @@ export function Workspace({
     updateRead([item.emailId], true)
     readQueue.enqueue([item.emailId])
   }
-  const markEmailReadRef = useRef(markEmailRead)
-  markEmailReadRef.current = markEmailRead
+  const openNotifiedEmail = (item: EmailItem) => {
+    if (sessionToken.current !== localStorage.getItem('token') || pendingEmailDeletesRef.current.has(item.emailId)) return
+    const inInbox = tab === 'inbox' && (activeAccount.allReceive || activeAccount.accountId === item.accountId)
+    if (tab === 'all' || inInbox) openView('mail')
+    else selectAccount(item.accountId)
+    setBatchMode(false)
+    setBatchIds(new Set())
+    setSelectedTrashId(null)
+    if (!filteredEmails.some(email => email.emailId === item.emailId)) {
+      applySearch('')
+      setQuickFilter('all')
+      setSenderFilterState(null)
+      setOpenedNotification(item)
+    }
+    setDrawerOpen(tab === 'all')
+    setSelectedEmailId(item.emailId)
+    markEmailRead(item)
+  }
+  // 卡片存续期间可能切换了邮箱或筛选，点击时按当前页面处理。
+  const toastActions = useRef({ read: markEmailRead, open: openNotifiedEmail })
+  toastActions.current = { read: markEmailRead, open: openNotifiedEmail }
 
   const handleSelectEmail = useCallback(
     (item: EmailItem) => {

@@ -169,8 +169,10 @@ function AppShell() {
       />
       {/* 新邮件卡片单独在右下角，不和顶部的操作提示叠在一起 */}
       <Toaster
+        key={user?.userId}
         id={MAIL_TOASTER_ID}
         position="bottom-right"
+        expand
         offset={{ bottom: 16, right: 16 }}
         mobileOffset={{ bottom: 12, right: 12, left: 12 }}
         visibleToasts={3}

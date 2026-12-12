@@ -13,11 +13,14 @@ interface MailToastProps {
   id: string | number
   email: EmailItem
   lang: Lang
-  onCodeCopied?: (email: EmailItem) => void
+  onCodeCopied: (email: EmailItem) => void
+  onOpen: (email: EmailItem) => void
 }
 
-function MailToast({ id, email, lang, onCodeCopied }: MailToastProps) {
+function MailToast({ id, email, lang, onCodeCopied, onOpen }: MailToastProps) {
   const [copied, setCopied] = useState(false)
+  const subject = email.subject || getText(lang, 'noSubject')
+  const openLabel = lang === 'zh' ? '打开邮件' : 'Open email'
   const link = email.code ? null : getMailInsight(email).link
   const dismissTimer = useRef<number | null>(null)
 
@@ -32,13 +35,23 @@ function MailToast({ id, email, lang, onCodeCopied }: MailToastProps) {
     const ok = await copyToClipboard(email.code)
     if (!ok) return
     setCopied(true)
-    onCodeCopied?.(email)
+    onCodeCopied(email)
     if (dismissTimer.current) window.clearTimeout(dismissTimer.current)
     dismissTimer.current = window.setTimeout(() => toast.dismiss(id), 1200)
   }
 
-  const body = (
-    <>
+  return (
+    <div className="mail-toast relative flex w-[var(--width)] max-w-full flex-col gap-2 p-3">
+      <button
+        type="button"
+        aria-label={`${openLabel} ${subject}`}
+        title={openLabel}
+        className="absolute inset-0 cursor-pointer rounded-[inherit] transition-colors hover:bg-accent/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+        onClick={() => {
+          onOpen(email)
+          toast.dismiss(id)
+        }}
+      />
       <div className="flex items-center gap-2.5 pr-6">
         <SenderAvatar
           name={email.name}
@@ -50,7 +63,7 @@ function MailToast({ id, email, lang, onCodeCopied }: MailToastProps) {
             {email.name || email.sendEmail}
           </div>
           <div className="truncate text-[11.5px] leading-4 text-fg-3">
-            {email.subject || getText(lang, 'noSubject')}
+            {subject}
           </div>
         </div>
       </div>
@@ -64,12 +77,15 @@ function MailToast({ id, email, lang, onCodeCopied }: MailToastProps) {
       )}
 
       {email.code && (
-        <div
+        <button
+          type="button"
+          onClick={handleCopy}
+          aria-label={`${getText(lang, 'clickToCopy')}: ${email.code}`}
           className={cn(
-            'flex items-center justify-between gap-3 rounded-xl border px-3 py-2 transition-colors',
+            'relative flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
             copied
               ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-500'
-              : 'border-accent/25 bg-accent-soft text-accent-ink group-hover:border-accent/55 group-hover:bg-accent-tint'
+              : 'border-accent/25 bg-accent-soft text-accent-ink hover:border-accent/55 hover:bg-accent-tint'
           )}
         >
           <span className="truncate font-mono text-[19px] font-semibold leading-6 tracking-[0.16em]">
@@ -79,7 +95,7 @@ function MailToast({ id, email, lang, onCodeCopied }: MailToastProps) {
             {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
             {getText(lang, copied ? 'copied' : 'clickToCopy')}
           </span>
-        </div>
+        </button>
       )}
 
       {link && (
@@ -89,7 +105,7 @@ function MailToast({ id, email, lang, onCodeCopied }: MailToastProps) {
           rel="noopener noreferrer"
           onClick={(e) => guardLinkClick(e, link.url, linkSourceOf(email))}
           title={link.url}
-          className="flex items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-sky-700 transition-colors hover:border-sky-500/60 hover:bg-sky-500/18 dark:text-sky-300"
+          className="relative flex items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-sky-700 transition-colors hover:border-sky-500/60 hover:bg-sky-500/18 dark:text-sky-300"
         >
           <span className="inline-flex min-w-0 items-center gap-1.5">
             <Link2 className="h-3.5 w-3.5 shrink-0" />
@@ -103,23 +119,6 @@ function MailToast({ id, email, lang, onCodeCopied }: MailToastProps) {
             <ExternalLink className="h-3 w-3" />
           </span>
         </a>
-      )}
-    </>
-  )
-
-  return (
-    <div className="mail-toast relative w-[var(--width)] max-w-full">
-      {email.code ? (
-        <button
-          type="button"
-          onClick={handleCopy}
-          aria-label={`${getText(lang, 'clickToCopy')}: ${email.code}`}
-          className="group flex w-full cursor-pointer flex-col gap-2 rounded-[inherit] p-3 text-left outline-none transition-transform focus-visible:ring-2 focus-visible:ring-accent/60 active:scale-[0.985]"
-        >
-          {body}
-        </button>
-      ) : (
-        <div className="flex flex-col gap-2 p-3">{body}</div>
       )}
 
       <button
@@ -135,10 +134,15 @@ function MailToast({ id, email, lang, onCodeCopied }: MailToastProps) {
 }
 
 /** onCodeCopied：复制了验证码，视为已读 */
-export function showMailToast(email: EmailItem, lang: Lang, onCodeCopied?: (email: EmailItem) => void) {
-  toast.custom((id) => <MailToast id={id} email={email} lang={lang} onCodeCopied={onCodeCopied} />, {
+export function showMailToast(
+  email: EmailItem,
+  lang: Lang,
+  onCodeCopied: (email: EmailItem) => void,
+  onOpen: (email: EmailItem) => void,
+) {
+  toast.custom((id) => <MailToast id={id} email={email} lang={lang} onCodeCopied={onCodeCopied} onOpen={onOpen} />, {
     id: `mail-${email.emailId}`,
     toasterId: MAIL_TOASTER_ID,
-    duration: email.code || getMailInsight(email).link ? 8000 : undefined,
+    duration: 8000,
   })
 }

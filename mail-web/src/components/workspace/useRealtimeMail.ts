@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { api, type EmailItem } from '@/lib/api'
 import { createRealtimeClient } from '@/lib/ws'
 import { shareRealtime } from '@/lib/tab-sync'
+import { createMailNotifications } from './mail-notifications'
 
 interface Scope {
   userId: number
@@ -14,6 +15,7 @@ interface Scope {
   generation: number
   reload: () => void
   cursor: { current: number }
+  items: EmailItem[]
   merge: (items: EmailItem[]) => void
   notify: (item: EmailItem) => void
 }
@@ -22,7 +24,12 @@ interface Scope {
 export function useRealtimeMail(enabled: boolean, scope: Scope, setConnected: (connected: boolean) => void) {
   const current = useRef(scope)
   current.current = scope
+  const notices = useMemo(() => createMailNotifications(), [enabled, scope.userId])
   const delayed = useRef<(() => void) | null>(null)
+  // 列表先于增量请求返回，或增量请求失败后回退到刷新，都可能已经包含新邮件。
+  useEffect(() => {
+    if (scope.ready && scope.mergeIntoList) notices.take(scope.items).forEach(current.current.notify)
+  }, [notices, scope.ready, scope.mergeIntoList, scope.items])
   useEffect(() => {
     if (scope.ready) delayed.current?.()
   }, [scope.ready])
@@ -32,7 +39,7 @@ export function useRealtimeMail(enabled: boolean, scope: Scope, setConnected: (c
     let running = false
     let queued = false
     let stopped = false
-    let hintedId = 0
+    let firstHint = 0
     const controller = new AbortController()
 
     function schedule() {
@@ -55,13 +62,13 @@ export function useRealtimeMail(enabled: boolean, scope: Scope, setConnected: (c
       const valid = () => !stopped && start.key === current.current.key && start.generation === current.current.generation
       running = true
       try {
-        const hint = hintedId
-        hintedId = 0
+        const hint = firstHint
+        firstHint = 0
         if (!start.mergeIntoList) {
           // 已发送、草稿和星标没有可用的收件游标；只提醒本次事件对应的邮件。
           if (hint) {
-            const [item] = await api.getLatestEmails(hint - 1, start.accountId, +start.unified, controller.signal)
-            if (valid() && item?.emailId === hint) current.current.notify(item)
+            const rows = await api.getLatestEmails(hint - 1, start.accountId, +start.unified, controller.signal)
+            if (valid()) notices.take(rows.reverse()).forEach(current.current.notify)
           }
           return
         }
@@ -85,7 +92,7 @@ export function useRealtimeMail(enabled: boolean, scope: Scope, setConnected: (c
         if (!incoming.length || !valid()) return
         start.cursor.current = cursor
         const latest = incoming.reverse()
-        current.current.notify(latest[0])
+        notices.take(latest, true).forEach(current.current.notify)
         if (start.filtered) current.current.reload()
         else current.current.merge(latest)
       } catch {
@@ -106,7 +113,12 @@ export function useRealtimeMail(enabled: boolean, scope: Scope, setConnected: (c
       onMail(event) {
         const target = current.current
         if (!target.unified && event.accountId != null && Number(event.accountId) !== target.accountId) return
-        hintedId = Math.max(hintedId, Number(event.emailId) || 0)
+        const id = Number(event.emailId) || 0
+        notices.expect(id)
+        if (target.ready && target.mergeIntoList && id && id <= target.cursor.current) {
+          notices.take(target.items).forEach(target.notify)
+        }
+        if (id && (!firstHint || id < firstHint)) firstHint = id
         schedule()
       },
     }, options => {
@@ -120,6 +132,6 @@ export function useRealtimeMail(enabled: boolean, scope: Scope, setConnected: (c
       controller.abort()
       stop()
     }
-  }, [enabled, setConnected, scope.userId])
+  }, [enabled, setConnected, scope.userId, notices])
   return current
 }
