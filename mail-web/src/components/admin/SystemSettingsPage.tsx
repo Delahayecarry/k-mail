@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { motion } from 'motion/react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   BookOpen,
   Check,
@@ -20,13 +19,14 @@ import { Button, Input, Modal } from '@/components/ui'
 import { cn } from '@/lib/utils'
 import {
   Badge,
-  LoadingBlock,
   Select,
   Switch,
   pick,
   useConfirm,
   type AdminPageProps,
 } from './kit'
+import { PageSkeleton } from './PageBoundary'
+import { cacheSettingsPreview, clearSettingsPreview, readSettingsPreview } from './sys-settings/preview'
 import { DICT, fmt, type DictKey } from './sys-settings/dict'
 import {
   SYS_SETTING_SECTIONS,
@@ -51,7 +51,7 @@ import {
 import { SettingsSearch } from './sys-settings/SettingsSearch'
 import { TranslateCacheRows } from './sys-settings/translate-cache'
 import { LoginPagePreview } from './sys-settings/login-page-preview'
-import { LOGIN_OPACITY_DEFAULT, LOGIN_OPACITY_MIN, normalizeLoginOpacity } from '@/lib/login-card'
+import { LOGIN_OPACITY_MIN, normalizeLoginOpacity } from '@/lib/login-card'
 import { TranslateProvidersPanel } from './sys-settings/translate-providers'
 import { MailDomainsPanel } from './sys-settings/mail-domains'
 import { SubWorkersPanel } from './sys-settings/sub-workers'
@@ -200,6 +200,7 @@ function dialogRowId(d: DialogState): string {
 
 export default function SystemSettingsPage({
   lang,
+  user,
   hasPerm,
   onRefreshConfig,
 }: AdminPageProps) {
@@ -211,7 +212,10 @@ export default function SystemSettingsPage({
   const [activeSection, setActiveSection] = useState<SysSettingSectionId>(readSysSectionFromHash)
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  const [setting, setSetting] = useState<SettingData | null>(null)
+  const [setting, setSetting] = useState(() => readSettingsPreview(user))
+  const [checking, setChecking] = useState(true)
+  const request = useRef<AbortController | null>(null)
+  const mounted = useRef(false)
   const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
@@ -220,8 +224,8 @@ export default function SystemSettingsPage({
   dialogRef.current = dialog
   const [dialogOpen, setDialogOpen] = useState(false)
   const [notice, setNotice] = useState<(NoticeData & { id: number }) | null>(null)
-  const [opacity, setOpacity] = useState(LOGIN_OPACITY_DEFAULT)
-  const [titleDraft, setTitleDraft] = useState('K-Mail')
+  const [opacity, setOpacity] = useState(() => normalizeLoginOpacity(setting?.loginOpacity))
+  const [titleDraft, setTitleDraft] = useState(setting?.title || 'K-Mail')
   const opacityTimer = useRef<number | undefined>(undefined)
   const [bgBroken, setBgBroken] = useState(false)
 
@@ -283,16 +287,12 @@ export default function SystemSettingsPage({
     setJump({ id: entry.id, n: Date.now() })
   }
 
+  useLayoutEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 })
+  }, [activeSection])
+
   useEffect(() => {
-    const syncFromUrl = () => {
-      const next = readSysSectionFromHash()
-      setActiveSection((prev) => {
-        if (prev !== next) {
-          scrollRef.current?.scrollTo({ top: 0 })
-        }
-        return next
-      })
-    }
+    const syncFromUrl = () => setActiveSection(readSysSectionFromHash())
     window.addEventListener('hashchange', syncFromUrl)
     window.addEventListener('kmail:sys-sec', syncFromUrl)
     return () => {
@@ -304,7 +304,6 @@ export default function SystemSettingsPage({
   const selectMobileSection = (sec: SysSettingSectionId) => {
     setActiveSection(sec)
     navigateSysSection(sec)
-    scrollRef.current?.scrollTo({ top: 0 })
   }
 
   const refreshConfigRef = useRef(onRefreshConfig)
@@ -313,21 +312,60 @@ export default function SystemSettingsPage({
     refreshConfigRef.current().catch(() => {})
   }, [])
 
+  // 切换语言时不要重新获取设置覆盖正在编辑的内容。
+  const timeoutText = useRef(tt('loadTimeout'))
+  timeoutText.current = tt('loadTimeout')
+
+  const invalidate = useCallback(() => {
+    request.current?.abort()
+    request.current = null
+    clearSettingsPreview(user)
+  }, [user])
+
   const load = useCallback(async (silent = false) => {
+    if (!mounted.current) return
+    if (silent) clearSettingsPreview(user)
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    const timer = window.setTimeout(() => controller.abort(), 15_000)
+    setLoadError('')
     try {
-      const data = await http.get<SettingData>('/setting/query')
+      const data = await http.get<SettingData>('/setting/query', undefined, controller.signal)
+      if (request.current !== controller) return
+      cacheSettingsPreview(user, data)
       setSetting(data)
       setTitleDraft(data.title || 'K-Mail')
       setOpacity(normalizeLoginOpacity(data.loginOpacity))
-      setLoadError('')
     } catch (err) {
-      if (silent) toast.error(errMsg(err))
-      else setLoadError(errMsg(err))
+      if (request.current !== controller) return
+      clearSettingsPreview(user)
+      const timeout = controller.signal.aborted
+      const message = timeout ? timeoutText.current : errMsg(err)
+      console.warn('[K-Mail] Settings query failed', timeout ? 'timeout' : err instanceof ApiError ? err.code : 'network')
+      if (silent && !(err instanceof ApiError && (err.code === 401 || err.code === 403))) {
+        toast.error(message)
+      } else {
+        setSetting(null)
+        setLoadError(message)
+      }
+    } finally {
+      window.clearTimeout(timer)
+      if (request.current === controller) {
+        request.current = null
+        setChecking(false)
+      }
     }
-  }, [])
+  }, [user])
 
   useEffect(() => {
+    mounted.current = true
     void load()
+    return () => {
+      mounted.current = false
+      request.current?.abort()
+      request.current = null
+    }
   }, [load])
 
   useEffect(() => () => window.clearTimeout(opacityTimer.current), [])
@@ -348,6 +386,7 @@ export default function SystemSettingsPage({
     ) => {
       const { refresh = true, close = true, silentSuccess = false } = opts
       if (savingRef.current) return false
+      invalidate()
       savingRef.current = true
       setSaving(true)
       try {
@@ -366,7 +405,7 @@ export default function SystemSettingsPage({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [load, refreshConfig, lang]
+    [load, refreshConfig, lang, invalidate]
   )
 
   const dialogSave = useCallback(
@@ -453,6 +492,7 @@ export default function SystemSettingsPage({
 
   const saveBackground = async (image: string) => {
     if (savingRef.current) return false
+    invalidate()
     savingRef.current = true
     setSaving(true)
     try {
@@ -480,6 +520,7 @@ export default function SystemSettingsPage({
     })
     if (!ok) return
     try {
+      invalidate()
       await http.delete('/setting/deleteBackground')
       setSetting((s) => (s ? { ...s, background: null } : s))
       toast.success(tt('delSuccess'))
@@ -496,6 +537,7 @@ export default function SystemSettingsPage({
     blackContent: string
   }) => {
     if (savingRef.current) return false
+    invalidate()
     savingRef.current = true
     setSaving(true)
     try {
@@ -767,22 +809,19 @@ export default function SystemSettingsPage({
   const ActiveIcon = activeMeta.icon
 
   if (!setting) {
+    if (!loadError) return <PageSkeleton lang={lang} title={tt('pageTitle')} />
     return (
-      <div className="rc-canvas flex h-full min-w-0 flex-1 flex-col items-center justify-center p-6">
-        {loadError ? (
-          <div className="flex flex-col items-center justify-center gap-3 py-16 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-red-500/12 text-red-500">
-              <TriangleAlert className="h-5 w-5" />
-            </div>
-            <div className="text-[14px] font-medium text-fg">{tt('loadFailed')}</div>
-            <div className="max-w-sm text-xs text-fg-3">{loadError}</div>
-            <Button variant="secondary" size="sm" onClick={() => void load()}>
-              {tt('retry')}
-            </Button>
+      <div role="alert" className="rc-canvas flex h-full min-w-0 flex-1 overflow-auto p-6">
+        <div className="m-auto flex flex-col items-center gap-3 text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-red-500/12 text-red-500">
+            <TriangleAlert className="h-5 w-5" />
           </div>
-        ) : (
-          <LoadingBlock />
-        )}
+          <div className="text-[14px] font-medium text-fg">{tt('loadFailed')}</div>
+          <div className="max-w-sm text-xs text-fg-3">{loadError}</div>
+          <Button variant="secondary" size="sm" onClick={() => void load()}>
+            {tt('retry')}
+          </Button>
+        </div>
       </div>
     )
   }
@@ -829,7 +868,12 @@ export default function SystemSettingsPage({
 
   return (
     <SysRowContext.Provider value={{ rowState, flashId, tt }}>
-    <div className="rc-canvas flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+    <div className="rc-canvas relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+      {checking && (
+        <div role="status" className="glass-capsule absolute bottom-4 left-1/2 z-30 flex w-max max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2 text-xs text-fg">
+          <Loader2 className="size-4 animate-spin text-accent" />{tt('updatingPreview')}
+        </div>
+      )}
       {/* 仅在移动端（侧边栏收起时）展示紧凑型二级子页切换条；桌面端完全通过左侧边栏二级列表切换 */}
       <div className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-line bg-surface/35 px-3.5 py-2 md:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {SYS_SETTING_SECTIONS.map((sec) => {
@@ -855,7 +899,7 @@ export default function SystemSettingsPage({
       </div>
 
       {/* 右侧独立单模块设置画布：主栏 + 宽屏「本页目录」 */}
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-5 sm:py-6 lg:px-10">
+      <div ref={scrollRef} inert={checking} aria-busy={checking} className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-5 sm:py-6 lg:px-10">
         <div className="mx-auto flex w-full max-w-[1060px] justify-center gap-10">
           <div className="flex w-full min-w-0 max-w-[800px] flex-col gap-6 pb-12">
             {/* Raycast 风格当前配置模块专属横幅头（含全局设置搜索；下拉需溢出，故覆盖 rc-group 的 overflow） */}
@@ -921,13 +965,7 @@ export default function SystemSettingsPage({
               </div>
             )}
 
-            <motion.div
-              key={activeSection}
-              initial={{ opacity: 0, y: 5 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-              className="flex flex-col gap-6"
-            >
+            <div key={activeSection} className="flex flex-col gap-6">
           {/* ==================== 1. 基本设置 ==================== */}
           {activeSection === 'general' && (
             <>
@@ -1418,7 +1456,7 @@ export default function SystemSettingsPage({
               </SettingGroup>
             </>
           )}
-            </motion.div>
+            </div>
           </div>
 
           <aside className="hidden w-52 shrink-0 xl:block">

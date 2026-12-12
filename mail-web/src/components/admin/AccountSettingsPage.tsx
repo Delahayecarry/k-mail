@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import DOMPurify from 'dompurify'
 import {
   Check,
@@ -38,13 +38,16 @@ import {
 } from '@/lib/preferences'
 import { cn, getAvatarTone, getInitials } from '@/lib/utils'
 import { Button, Input, Modal } from '@/components/ui'
-import { TelegramPush } from './account-settings/TelegramPush'
-import { TelegramBotAdmin } from './account-settings/TelegramBotAdmin'
+import { PageSkeleton } from './PageBoundary'
 import { TelegramIcon } from './account-settings/TelegramIcon'
 import { MaterialArtwork } from '@/components/AppearancePopover'
 import { Badge, Field, Switch, pick, useConfirm, type AdminPageProps } from './kit'
 
 type StudioSection = 'appearance' | 'reading' | 'profile' | 'telegram'
+
+// Telegram 表单依赖系统设置的弹窗模块，打开外观页时无需下载它们。
+const TelegramPush = lazy(() => import('./account-settings/TelegramPush').then(m => ({ default: m.TelegramPush })))
+const TelegramBotAdmin = lazy(() => import('./account-settings/TelegramBotAdmin').then(m => ({ default: m.TelegramBotAdmin })))
 
 function readTabFromHash(canTelegram: boolean): StudioSection {
   const q = window.location.hash.split('?')[1] || ''
@@ -587,7 +590,7 @@ export default function AccountSettingsPage({
 
       {/* 右侧 Raycast 丝绸内容画布 */}
       <div className="rc-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5 sm:py-5 lg:px-10">
+        <div key={section} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5 sm:py-5 lg:px-10">
           <div className="mx-auto flex w-full max-w-[780px] flex-col gap-6 pb-10">
             {/* 顶部流派横幅卡 */}
             <div className="rc-group flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
@@ -1094,10 +1097,10 @@ export default function AccountSettingsPage({
             )}
 
             {section === 'telegram' && canTelegram && (
-              <div className="flex flex-col gap-6">
+              <Suspense fallback={<PageSkeleton lang={lang} title={tt('secTelegram')} />}>
                 {canBindTelegram && (
                   <TelegramPush
-                    key={telegramVersion}
+                    key={`push-${telegramVersion}`}
                     lang={lang}
                     confirm={confirm}
                     canEditBot={canManageBot}
@@ -1106,12 +1109,12 @@ export default function AccountSettingsPage({
                 )}
                 {canManageBot && (
                   <TelegramBotAdmin
-                    key={botVersion}
+                    key={`bot-${botVersion}`}
                     lang={lang}
                     onChanged={() => setTelegramVersion((v) => v + 1)}
                   />
                 )}
-              </div>
+              </Suspense>
             )}
           </div>
         </div>

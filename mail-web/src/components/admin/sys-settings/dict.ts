@@ -3,6 +3,8 @@ const zh = {
   pageDesc: '管理站点、邮件、推送、存储与安全相关的全局配置',
   readOnly: '你没有修改设置的权限，当前为只读模式',
   loadFailed: '加载设置失败',
+  loadTimeout: '请求超时，请检查网络后重试。',
+  updatingPreview: '正在更新设置，暂时只读',
   retry: '重试',
 
   enable: '开启',
@@ -453,6 +455,8 @@ const en: Record<DictKey, string> = {
   pageDesc: 'Global configuration for site, email, push, storage and security',
   readOnly: "You don't have permission to change settings. Read-only mode.",
   loadFailed: 'Failed to load settings',
+  loadTimeout: 'The request timed out. Check your connection and try again.',
+  updatingPreview: 'Refreshing settings. Editing will be available shortly.',
   retry: 'Retry',
 
   enable: 'Enable',

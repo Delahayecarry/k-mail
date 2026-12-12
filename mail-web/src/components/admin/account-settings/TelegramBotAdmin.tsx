@@ -139,10 +139,10 @@ export function TelegramBotAdmin({
   const [bot, setBot] = useState<{ username: string; name: string } | null>(null)
 
   const load = useCallback(async () => {
+    setFailed(false)
     try {
-      const data = await http.get<SettingData>('/setting/query')
+      const data = await http.get<SettingData>('/setting/query', undefined, AbortSignal.timeout(15_000))
       setSetting(data)
-      setFailed(false)
       return data
     } catch {
       setFailed(true)
@@ -232,7 +232,12 @@ export function TelegramBotAdmin({
       <div className="rc-group">
         {!setting ? (
           <div className="rc-row text-[12.5px] text-fg-3">
-            {failed ? tt('loadFailed') : <Loader2 className="h-4 w-4 animate-spin" />}
+            {failed ? (
+              <>
+                {tt('loadFailed')}
+                <Button size="sm" onClick={() => void reload()}>{st('retry')}</Button>
+              </>
+            ) : <Loader2 className="h-4 w-4 animate-spin" />}
           </div>
         ) : (
           <>

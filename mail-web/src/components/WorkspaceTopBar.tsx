@@ -40,6 +40,7 @@ export interface WorkspaceTopBarProps {
   canAddAccount: boolean
   generatingRandom: boolean
   onSelectDest: (dest: TopNavDest) => void
+  onPreloadDest: (dest: TopNavDest) => void
   onOpenMobileMenu: () => void
   onCompose: () => void
   onQuickRandom: () => void
@@ -60,6 +61,7 @@ export function WorkspaceTopBar({
   canAddAccount,
   generatingRandom,
   onSelectDest,
+  onPreloadDest,
   onOpenMobileMenu,
   onCompose,
   onQuickRandom,
@@ -199,6 +201,8 @@ export function WorkspaceTopBar({
               type="button"
               aria-current={active ? 'page' : undefined}
               data-active={active}
+              onMouseEnter={() => onPreloadDest(id)}
+              onFocus={() => onPreloadDest(id)}
               onClick={() => onSelectDest(id)}
               className="topbar-nav-item whitespace-nowrap"
             >

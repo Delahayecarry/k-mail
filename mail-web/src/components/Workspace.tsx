@@ -107,7 +107,8 @@ import { WorkspaceTopBar, type TopNavDest } from '@/components/WorkspaceTopBar'
 import { ThemeModeSwitch } from '@/components/ThemeModeSwitch'
 import { useAddMailboxVerify } from '@/components/auth/useAddMailboxVerify'
 import { Checkbox, LoadingBlock } from '@/components/admin/kit'
-import { ADMIN_VIEWS, isAdminView, type AdminView } from '@/components/admin/registry'
+import { ADMIN_VIEWS, isAdminView, schedulePagePreload, type AdminView } from '@/components/admin/registry'
+import { PageBoundary } from '@/components/admin/PageBoundary'
 import {
   SYS_SETTING_SECTIONS,
   readSysSectionFromHash,
@@ -598,6 +599,7 @@ export function Workspace({
     () => ADMIN_VIEWS.filter((v) => !v.perm || hasPerm(v.perm)),
     [hasPerm]
   )
+  useEffect(() => schedulePagePreload(visibleViews), [visibleViews])
   const personalViews = visibleViews.filter((v) => v.group === 'personal')
   const adminViews = visibleViews.filter((v) => v.group === 'admin')
   const activeAdminView =
@@ -1550,18 +1552,21 @@ export function Workspace({
     setMobileMenuOpen(false)
   }
 
+  const adminDestination = () =>
+    adminViews.find(v => v.id === lastAdminViewRef.current) ?? adminViews[0]
+
+  const preloadTopDest = (dest: TopNavDest) => {
+    if (dest === 'account') personalViews.find(v => v.id === 'account')?.preload()
+    if (dest === 'admin') adminDestination()?.preload()
+  }
+
   const handleSelectTopDest = (dest: TopNavDest) => {
     if (dest === 'mail') {
       openView('mail')
     } else if (dest === 'account') {
       openAccountTab('appearance')
     } else if (adminViews.length > 0) {
-      const target =
-        lastAdminViewRef.current &&
-        adminViews.some((v) => v.id === lastAdminViewRef.current)
-          ? lastAdminViewRef.current
-          : adminViews[0].id
-      openView(target)
+      openView(adminDestination().id)
     }
   }
 
@@ -2305,6 +2310,8 @@ export function Workspace({
           key={item.id}
           type="button"
           data-active={isCurrentView}
+          onMouseEnter={item.preload}
+          onFocus={item.preload}
           onClick={() => openView(item.id)}
           className="sidebar-nav-item shrink-0 md:w-full"
         >
@@ -2323,6 +2330,8 @@ export function Workspace({
         <button
           type="button"
           data-active={parentHighlighted}
+          onMouseEnter={item.preload}
+          onFocus={item.preload}
           onClick={handleClickSysParent}
           className={cn(
             'sidebar-nav-item shrink-0 md:w-full',
@@ -2809,6 +2818,7 @@ export function Workspace({
             canAddAccount={canAddAccount}
             generatingRandom={generatingRandom}
             onSelectDest={handleSelectTopDest}
+            onPreloadDest={preloadTopDest}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
             onCompose={() => openCompose()}
             onQuickRandom={() => void handleQuickRandom(1440)}
@@ -2842,9 +2852,13 @@ export function Workspace({
                   )}
 
                   <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                    <Suspense fallback={<LoadingBlock className="flex-1" />}>
+                    <PageBoundary
+                      key={activeAdminView.id}
+                      view={activeAdminView}
+                      lang={lang}
+                      onBack={() => openView('mail')}
+                    >
                       <activeAdminView.Component
-                        key={activeAdminView.id}
                         lang={lang}
                         user={user}
                         config={config}
@@ -2853,7 +2867,7 @@ export function Workspace({
                         onLogout={onLogout}
                         onChangeLang={onChangeLang}
                       />
-                    </Suspense>
+                    </PageBoundary>
                   </div>
                 </div>
               ) : (
