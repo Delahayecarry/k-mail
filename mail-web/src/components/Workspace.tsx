@@ -2278,6 +2278,7 @@ export function Workspace({
             const selected = item.emailId === selectedEmailId
             const unread = item.unread === 0 && inboxLike
             const { summary, link } = getMailInsight(item)
+            const hasCodeAndLink = Boolean(item.code && link)
             const attCount = item.attCount ?? item.attList?.length ?? 0
             const batchChecked = batchIds.has(item.emailId)
             // 已发送邮件显示收件人，而不是自己
@@ -2335,9 +2336,9 @@ export function Workspace({
                     className="h-7.5 w-7.5 rounded-lg text-[11px] font-bold"
                   />
 
-                  <div className="min-w-0 flex-1">
-                    <div className="relative flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
+                  <div className="@container min-w-0 flex-1">
+                    <div className={cn('relative flex items-center gap-x-1.5 gap-y-1', hasCodeAndLink && '@max-[250px]:flex-wrap')}>
+                      <div className={cn('flex min-w-0 items-center gap-1.5', hasCodeAndLink && '@max-[250px]:flex-1')}>
                         {sentTo && (
                           <span className="shrink-0 text-[11px] font-medium text-fg-3">{t('sentTo')}</span>
                         )}
@@ -2376,7 +2377,29 @@ export function Workspace({
                         )}
                       </div>
 
-                      <div className="relative flex shrink-0 items-center gap-1.5">
+                      {(item.code || link) && (
+                        <div className={cn(
+                          'inline-flex shrink-0 items-center gap-1',
+                          hasCodeAndLink
+                            ? '@max-[250px]:order-last @max-[250px]:w-full @min-[250px]:max-w-[62%]'
+                            : link && 'max-w-[52%]'
+                        )}>
+                          {item.code && (
+                            <CodeChip
+                              code={item.code}
+                              copied={copiedCodeEmailId === item.emailId}
+                              title={t('copyCode')}
+                              onCopy={(e) => handleCopyCodeDirect(e, item)}
+                            />
+                          )}
+                          {link && <LinkChip link={link} lang={lang} source={linkSourceOf(item)} />}
+                        </div>
+                      )}
+
+                      <div className={cn(
+                        'relative ml-auto flex shrink-0 items-center justify-end gap-1.5',
+                        (item.code || link) && canDeleteEmail && !batchMode && 'min-w-16'
+                      )}>
                         {Boolean(item.isStar) && (
                           <Star className="h-3 w-3 fill-amber-400 text-amber-400 transition-opacity group-hover:opacity-0" />
                         )}
@@ -2440,27 +2463,10 @@ export function Workspace({
                       </p>
                     )}
 
-                    {/* 底部状态条：验证码 / 链接快捷胶囊 + 附件标记 */}
-                    {(item.code || link || attCount > 0) && (
-                      <div className="mt-2 flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          {item.code && (
-                            <CodeChip
-                              code={item.code}
-                              copied={copiedCodeEmailId === item.emailId}
-                              title={t('copyCode')}
-                              onCopy={(e) => handleCopyCodeDirect(e, item)}
-                            />
-                          )}
-                          {link && <LinkChip link={link} lang={lang} source={linkSourceOf(item)} />}
-                        </div>
-
-                        {attCount > 0 && (
-                          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px] text-fg-3">
-                            <Paperclip className="h-3 w-3" />
-                            <span>{attCount}</span>
-                          </span>
-                        )}
+                    {attCount > 0 && (
+                      <div className="mt-2 flex items-center justify-end gap-1 font-mono text-[10.5px] text-fg-3">
+                        <Paperclip className="h-3 w-3" />
+                        <span>{attCount}</span>
                       </div>
                     )}
 
