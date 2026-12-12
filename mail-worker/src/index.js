@@ -3,6 +3,7 @@ import { email } from './email/email';
 import userService from './service/user-service';
 import verifyRecordService from './service/verify-record-service';
 import emailService from './service/email-service';
+import trashService from './service/trash-service';
 import { recoverReceived } from './service/receive-service';
 import r2Service from './service/r2-service';
 import oauthService from './service/oauth-service';
@@ -76,6 +77,7 @@ export default {
 			shares: () => mailShareService.cleanup({ env }),
 			translation: () => translateService.cleanupCache({ env }),
 			sync: () => subWorkerService.syncAll({ env }, { ctx, maxPages: 10 }),
+			trash: () => trashService.cleanup({ env }),
 			clean: () => emailService.autoClean({ env }),
 			analytics: () => analysisService.refreshEchartsCache({ env }),
 			backfill: () => codeBackfillService.run({ env }, { limit: 200, maxBatches: 3 }),

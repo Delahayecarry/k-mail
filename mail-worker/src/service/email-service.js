@@ -21,7 +21,7 @@ import { parseHTML } from 'linkedom';
 import userService from './user-service';
 import roleService from './role-service';
 import user from '../entity/user';
-import starService from './star-service';
+import trashService, { purgeMail } from './trash-service';
 import dayjs from 'dayjs';
 import kvConst from '../const/kv-const';
 import { t } from '../i18n/i18n'
@@ -460,26 +460,10 @@ const emailService = {
 	},
 
 	async delete(c, params, userId) {
-		const { emailIds } = params;
-		const emailIdList = emailIds.split(',').map(Number);
-		const { syncDelete } = await settingService.query(c);
-
-		if (syncDelete === settingConst.syncDelete.OPEN) {
-			const owned = await orm(c).select({ emailId: email.emailId }).from(email)
-				.where(and(eq(email.userId, userId), inArray(email.emailId, emailIdList)))
-				.all();
-			const ownedIds = owned.map(row => row.emailId);
-			if (ownedIds.length) {
-				await this.physicsDelete(c, { emailIds: ownedIds.join(',') });
-			}
-			return;
-		}
-
-		await orm(c).update(email).set({ isDel: isDel.DELETE }).where(
-			and(
-				eq(email.userId, userId),
-				inArray(email.emailId, emailIdList)))
-			.run();
+		// 同步删除只影响账号和邮箱地址，用户手动删除邮件统一进入回收站。
+		const ids = typeof params.emailIds === 'string' && /^[1-9]\d*(?:,[1-9]\d*)*$/.test(params.emailIds)
+			? params.emailIds.split(',').map(Number) : [];
+		return trashService.move(c, ids, userId);
 	},
 
 	normalizeAddressList(value) {
@@ -1361,16 +1345,12 @@ const emailService = {
 	},
 
 	async physicsDelete(c, params) {
-		let { emailIds } = params;
-		emailIds = emailIds.split(',').map(Number);
-		await attService.removeByEmailIds(c, emailIds);
-		await starService.removeByEmailIds(c, emailIds);
-		await orm(c).delete(email).where(inArray(email.emailId, emailIds)).run();
+		const ids = params.emailIds.split(',').map(Number);
+		await purgeMail(c, 'email_id IN (SELECT value FROM json_each(?))', [JSON.stringify(ids)], false);
 	},
 
 	async physicsDeleteUserIds(c, userIds) {
-		await attService.removeByUserIds(c, userIds);
-		await orm(c).delete(email).where(inArray(email.userId, userIds)).run();
+		await purgeMail(c, 'user_id IN (SELECT value FROM json_each(?))', [JSON.stringify(userIds)], false);
 	},
 
 	updateEmailStatus(c, params) {
@@ -1539,7 +1519,11 @@ const emailService = {
 	},
 
 	async restoreByUserId(c, userId) {
-		await orm(c).update(email).set({ isDel: isDel.NORMAL }).where(eq(email.userId, userId)).run();
+		// 后台完整恢复仅还原历史软删除，不得越过回收站期限或替用户还原已移入的邮件。
+		await trashService.ensure(c);
+		await c.env.db.prepare(`UPDATE email SET is_del = 0 WHERE user_id = ? AND is_del = 1 AND status <> ?
+			AND NOT EXISTS (SELECT 1 FROM email_trash t WHERE t.email_id = email.email_id)`)
+			.bind(userId, emailConst.status.SAVING).run();
 	},
 
 	async autoClean(c) {
@@ -1556,41 +1540,18 @@ const emailService = {
 			.map(item => item.trim())
 			.filter(Boolean);
 
-		let excludeUserIds = [];
-		if (excludeEmails.length) {
-			const rows = await orm(c)
-				.select({ userId: user.userId })
-				.from(user)
-				.where(sql`${user.email} COLLATE NOCASE IN (${sql.join(excludeEmails.map(email => sql`${email}`), sql`, `)})`)
-				.all();
-			excludeUserIds = rows.map(row => row.userId);
-		}
-
 		const batchSize = 95;
-
+		// 选定范围和删除在同一条语句中进行，避免误删刚刚移入回收站的旧邮件。
+		const where = `email_id IN (SELECT e.email_id FROM email e
+			WHERE e.create_time < ? AND e.status <> ?
+			AND NOT EXISTS (SELECT 1 FROM email_trash t WHERE e.email_id = t.email_id)
+			${excludeEmails.length ? 'AND e.user_id NOT IN (SELECT user_id FROM user WHERE email COLLATE NOCASE IN (SELECT value FROM json_each(?)))' : ''}
+			LIMIT ${batchSize})`;
+		const args = [cutoff, emailConst.status.SAVING];
+		if (excludeEmails.length) args.push(JSON.stringify(excludeEmails));
 		while (true) {
-			const conditions = [lt(email.createTime, cutoff)];
-			if (excludeUserIds.length) {
-				conditions.push(notInArray(email.userId, excludeUserIds));
-			}
-
-			const rows = await orm(c)
-				.select({ emailId: email.emailId })
-				.from(email)
-				.where(and(...conditions))
-				.limit(batchSize)
-				.all();
-
-			if (!rows.length) {
-				break;
-			}
-
-			const emailIds = rows.map(row => row.emailId);
-			await this.physicsDelete(c, { emailIds: emailIds.join(',') });
-
-			if (rows.length < batchSize) {
-				break;
-			}
+			const ids = await purgeMail(c, where, args);
+			if (ids.length < batchSize) break;
 		}
 	},
 
@@ -1598,14 +1559,14 @@ const emailService = {
 	batchDelete,
 
 	async physicsDeleteByAccountId(c, accountId) {
-		await attService.removeByAccountId(c, accountId);
-		await orm(c).delete(email).where(eq(email.accountId, accountId)).run();
+		await purgeMail(c, 'account_id = ?', [accountId], false);
 	},
 
 	async read(c, params, userId) {
 		const { emailIds } = params;
 		await orm(c).update(email).set({ unread: emailConst.unread.READ }).where(and(
-			eq(email.userId, userId), eq(email.unread, emailConst.unread.UNREAD), inArray(email.emailId, emailIds)
+			eq(email.userId, userId), eq(email.isDel, isDel.NORMAL),
+			eq(email.unread, emailConst.unread.UNREAD), inArray(email.emailId, emailIds)
 		));
 	}
 };

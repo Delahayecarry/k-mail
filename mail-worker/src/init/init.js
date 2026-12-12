@@ -1,4 +1,5 @@
-import settingService from '../service/setting-service';
+import settingService, { ensureSettingColumns } from '../service/setting-service';
+import trashService from '../service/trash-service';
 import userService from '../service/user-service';
 import securityRateLimit from '../service/security-rate-limit-service';
 import cryptoUtils from '../utils/crypto-utils';
@@ -45,6 +46,7 @@ const dbInit = {
 		await this.v4_1DB(c);
 		await this.v4_2DB(c);
 		await this.v4_3DB(c);
+		await this.v4_4DB(c);
 		await securityRateLimit.ensure(c);
 		// 历史收件补算验证码：部署时先跑一部分，剩下的交给定时任务
 		try {
@@ -55,6 +57,12 @@ const dbInit = {
 		await userService.initAdmin(c);
 		await settingService.refresh(c);
 		return c.text('success');
+	},
+
+	// 个人回收站不回填历史删除记录，保留期限只在邮件移入时计算。
+	async v4_4DB(c) {
+		await ensureSettingColumns(c.env.db);
+		await trashService.ensure(c);
 	},
 
 	// 个人 Telegram 推送：建表，并在权限树「个人设置」下加「Telegram 推送」；不自动分配给任何角色
@@ -525,6 +533,7 @@ const dbInit = {
 						no_recipient INTEGER NOT NULL DEFAULT 1,
 						login_domain INTEGER NOT NULL DEFAULT 0,
 						login_domains TEXT,
+						trash_retention_days INTEGER NOT NULL DEFAULT 30,
 						bucket TEXT NOT NULL DEFAULT '',
 						region TEXT NOT NULL DEFAULT '',
 						endpoint TEXT NOT NULL DEFAULT '',

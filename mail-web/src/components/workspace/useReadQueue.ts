@@ -10,7 +10,8 @@ export function useReadQueue(done: (ids: number[]) => void, rollback: (ids: numb
   const timer = useRef<number | undefined>(undefined)
   const token = useRef(localStorage.getItem('token'))
   const active = useRef(true)
-  const flush = useCallback(async () => {
+  const saving = useRef(new Set<Promise<void>>())
+  const save = useCallback(async () => {
     window.clearTimeout(timer.current)
     timer.current = undefined
     const ids = [...queued.current]
@@ -36,6 +37,17 @@ export function useReadQueue(done: (ids: number[]) => void, rollback: (ids: numb
       else callbacks.current.rollback(outstanding)
     }
   }, [])
+  const flush = useCallback(() => {
+    const operation = save()
+    saving.current.add(operation)
+    return operation.finally(() => saving.current.delete(operation))
+  }, [save])
+  // 覆盖定时器尚未触发、以及定时器已触发但写入仍在途两种情况。
+  const beforeMove = async (ids: number[]) => {
+    if (!ids.some(id => pending.current.has(id))) return
+    if (queued.current.size) void flush()
+    await Promise.allSettled(saving.current)
+  }
   useEffect(() => {
     active.current = true
     const finish = () => void flush()
@@ -56,5 +68,5 @@ export function useReadQueue(done: (ids: number[]) => void, rollback: (ids: numb
       timer.current = window.setTimeout(() => void flush(), 180)
     }
   }, [flush])
-  return { enqueue, pending }
+  return { enqueue, pending, beforeMove }
 }

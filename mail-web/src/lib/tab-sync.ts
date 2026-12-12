@@ -3,7 +3,7 @@ import type { RealtimeOptions } from './ws'
 
 type Change =
   | { type: 'accounts' | 'sent' }
-  | { type: 'read' | 'delete'; ids: number[] }
+  | { type: 'read' | 'delete' | 'restore' | 'purge'; ids: number[] }
   | { type: 'star'; id: number; value: number }
 
 // 只广播提交成功的变更 ID，不在标签页之间传递凭证、正文或附件。

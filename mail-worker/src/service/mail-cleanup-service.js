@@ -6,7 +6,7 @@ import { t } from '../i18n/i18n';
 import userContext from '../security/user-context';
 import fileUtils from '../utils/file-utils';
 import jwtUtils from '../utils/jwt-utils';
-import attService from './att-service';
+import { purgeMail } from './trash-service';
 import { cleanupMailSearch } from './mail-search';
 
 const BATCH_SIZE = 95;
@@ -46,31 +46,12 @@ export async function batchDelete(c, params) {
 	if (rows.length > claim.count) throw previewRequired();
 	if (!rows.length) return { deleted: 0, next: null };
 
-	// 先选定有限个 ID，再原子删除这些邮件、星标和附件引用，绝不再按宽泛条件执行 DELETE。
+	// 只硬删本批已选定的 ID；附件、星标、翻译缓存和回收记录由同一事务清理。
 	const ids = rows.slice(0, BATCH_SIZE).map(row => row.id);
-	const placeholders = ids.map(() => '?').join(',');
-	const db = c.env.db;
-	const [attachments, , messages] = await db.batch([
-		db.prepare(`DELETE FROM attachments WHERE email_id IN (${placeholders}) RETURNING key`).bind(...ids),
-		db.prepare(`DELETE FROM star WHERE email_id IN (${placeholders})`).bind(...ids),
-		db.prepare(`DELETE FROM email WHERE email_id IN (${placeholders})`).bind(...ids)
-	]);
-
-	// 相同文件可能被多封邮件引用，删完本批引用后再统一检查。
-	const keys = new Set(attachments.results.map(item => item.key));
-	if (keys.size) {
-		try {
-			const retained = await db.prepare('SELECT DISTINCT key FROM attachments WHERE key IN (SELECT value FROM json_each(?))')
-				.bind(JSON.stringify([...keys])).all();
-			for (const item of retained.results) keys.delete(item.key);
-			if (keys.size) await attService.batchDelete(c, [...keys]);
-		} catch (error) {
-			console.error('删除附件文件失败：', error);
-		}
-	}
+	const removed = await purgeMail(c, 'email_id IN (SELECT value FROM json_each(?))', [JSON.stringify(ids)]);
 
 	const next = rows.length > BATCH_SIZE
 		? await issuePreview(c, claim.cleanup, claim.count - ids.length, rows[BATCH_SIZE].id)
 		: null;
-	return { deleted: messages.meta.changes, next };
+	return { deleted: removed.length, next };
 }

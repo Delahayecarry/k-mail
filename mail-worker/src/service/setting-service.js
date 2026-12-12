@@ -18,21 +18,28 @@ import { hasSendflareToken, listSendflareTokens, setSendflareTokens } from './se
 
 const normalizeDomain = domain => String(domain || '').trim().replace(/^@/, '').toLowerCase();
 
-// 旧站在刷新设置缓存或首次保存展示范围时自动补列，访客访问不需要查询表结构。
-const loginDomainsReady = new WeakSet();
-async function ensureLoginDomains(db) {
-	if (loginDomainsReady.has(db)) return;
-	const hasColumn = async () => (await db.prepare('PRAGMA table_info(setting)').all())
-		.results.some(col => col.name === 'login_domains');
-	if (!await hasColumn()) {
+const validTrashRetentionDays = days => Number.isSafeInteger(days) && days >= 1 && days <= 3650;
+
+// 旧站在刷新设置缓存或首次保存新字段时自动补列，访客访问不需要查询表结构。
+const settingColumnsReady = new WeakSet();
+export async function ensureSettingColumns(db) {
+	if (settingColumnsReady.has(db)) return;
+	const readColumns = async () => new Set((await db.prepare('PRAGMA table_info(setting)').all())
+		.results.map(col => col.name));
+	const columns = await readColumns();
+	for (const [name, definition] of [
+		['login_domains', 'TEXT'],
+		['trash_retention_days', 'INTEGER NOT NULL DEFAULT 30']
+	]) {
+		if (columns.has(name)) continue;
 		try {
-			await db.prepare('ALTER TABLE setting ADD COLUMN login_domains TEXT').run();
+			await db.prepare(`ALTER TABLE setting ADD COLUMN ${name} ${definition}`).run();
 		} catch (error) {
 			// 仅忽略并发升级时另一实例已经补好列的情况。
-			if (!await hasColumn()) throw error;
+			if (!(await readColumns()).has(name)) throw error;
 		}
 	}
-	loginDomainsReady.add(db);
+	settingColumnsReady.add(db);
 }
 
 // null 跟随全部域名，明确选择的列表按保存顺序展示，首个有效项为默认域名。
@@ -85,7 +92,7 @@ function mergeDomains(c, setting) {
 const settingService = {
 
 	async refresh(c) {
-		await ensureLoginDomains(c.env.db);
+		await ensureSettingColumns(c.env.db);
 		const settingRow = await orm(c).select().from(setting).get();
 		settingRow.resendTokens = JSON.parse(settingRow.resendTokens);
 		settingRow.translateProviders = parseProviders(settingRow.translateProviders);
@@ -119,6 +126,7 @@ const settingService = {
 		setting.envDomains = envDomains;
 		setting.domainList = domains.map(item => '@' + item);
 		setting.loginDomains ??= null;
+		if (!validTrashRetentionDays(setting.trashRetentionDays)) setting.trashRetentionDays = 30;
 
 		let projectLink = c.env.project_link;
 		if (typeof projectLink === 'string' && projectLink === 'false') {
@@ -230,9 +238,17 @@ const settingService = {
 		if (Object.hasOwn(params, 'loginDomains')) {
 			if (Object.keys(params).length !== 1) throw new BizError(t('invalidLoginDomains'), 400);
 			const loginDomains = normalizeLoginDomains(params.loginDomains, await this.domains(c));
-			await ensureLoginDomains(c.env.db);
+			await ensureSettingColumns(c.env.db);
 			await orm(c).update(setting).set({ loginDomains }).run();
 			return this.refresh(c);
+		}
+		if (Object.hasOwn(params, 'trashRetentionDays')) {
+			if (!validTrashRetentionDays(params.trashRetentionDays)) throw new BizError(t('invalidTrashRetentionDays'), 400);
+			await ensureSettingColumns(c.env.db);
+			if (Object.keys(params).length === 1) {
+				await orm(c).update(setting).set({ trashRetentionDays: params.trashRetentionDays }).run();
+				return this.refresh(c);
+			}
 		}
 		const settingData = await this.query(c);
 		let resendTokens = { ...settingData.resendTokens, ...params.resendTokens };
@@ -345,6 +361,7 @@ const settingService = {
 			manyEmail: settingRow.manyEmail,
 			addEmail: settingRow.addEmail,
 			autoRefresh: settingRow.autoRefresh,
+			trashRetentionDays: settingRow.trashRetentionDays,
 			addEmailVerify: settingRow.addEmailVerify,
 			registerVerify: settingRow.registerVerify,
 			loginVerify: settingRow.loginVerify,

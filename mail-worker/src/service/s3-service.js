@@ -66,7 +66,7 @@ const s3Service = {
 		);
 
 
-		await client.send(
+		const result = await client.send(
 			new DeleteObjectsCommand({
 				Bucket: bucket,
 				Delete: {
@@ -74,6 +74,8 @@ const s3Service = {
 				}
 			})
 		);
+		// DeleteObjects 可在 HTTP 200 中返回部分失败，保留清理任务等待重试。
+		if (result.Errors?.length) throw new Error(`S3 failed to remove ${result.Errors.length} objects`);
 	},
 
 	async getObj(c, key) {

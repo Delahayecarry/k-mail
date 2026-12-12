@@ -1,6 +1,6 @@
 import orm from '../entity/orm';
 import { att } from '../entity/att';
-import { and, eq, isNull, inArray, desc } from 'drizzle-orm';
+import { and, eq, isNull, inArray, desc, sql } from 'drizzle-orm';
 import r2Service from './r2-service';
 import constant from '../const/constant';
 import fileUtils from '../utils/file-utils';
@@ -56,6 +56,8 @@ const attService = {
 				eq(att.emailId, emailId),
 				eq(att.userId, userId),
 				eq(att.type, attConst.type.ATT),
+				sql`EXISTS (SELECT 1 FROM email e WHERE e.email_id = ${att.emailId}
+					AND e.user_id = ${userId} AND e.is_del = 0)`,
 				isNull(att.contentId)
 			)
 		).all();

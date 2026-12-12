@@ -2089,6 +2089,15 @@ html[data-style='crispStudio'] .seg-track {
   scrollbar-width: none;
 }
 
+@media (max-width: 767px) {
+  .seg-track-scroll .seg-item {
+    flex-grow: 1;
+    padding-inline: 5px;
+    gap: 3px;
+    font-size: 11.5px;
+  }
+}
+
 .seg-track-scroll::-webkit-scrollbar {
   display: none;
 }

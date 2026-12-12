@@ -36,7 +36,7 @@ export function MailReader(props: EmailDetailProps) {
     ? { ...loaded, unread: email?.unread ?? loaded.unread, isStar: email?.isStar, status: email?.status ?? loaded.status, message: email?.message }
     : null, [loaded, id, email])
 
-  if (!email || !id) return <EmailDetail {...props} />
+  if (!email || !id) return <EmailDetail {...props} moveToTrash />
   if (!detail) {
     return <div className="flex h-full w-full flex-col items-center justify-center gap-4 text-sm text-fg-2">
       {error === id ? <>
@@ -46,5 +46,5 @@ export function MailReader(props: EmailDetailProps) {
       <button onClick={onBack}>{lang === 'zh' ? '返回列表' : 'Back to list'}</button>
     </div>
   }
-  return <EmailDetail {...props} email={detail} />
+  return <EmailDetail {...props} email={detail} moveToTrash />
 }

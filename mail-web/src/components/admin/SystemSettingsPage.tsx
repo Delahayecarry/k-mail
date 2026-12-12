@@ -79,6 +79,7 @@ import {
   OAuthForm,
   S3Form,
   TitleForm,
+  TrashRetentionForm,
   TranslateLimitForm,
   TurnstileForm,
   VerifyCountForm,
@@ -87,6 +88,8 @@ import {
   type TokenField,
   type VerifyCountField,
 } from './sys-settings/dialogs'
+
+const TRASH_DAY_PRESETS = [1, 3, 7, 15, 30, 60, 90]
 
 const DELIVERY_PROVIDERS = {
   resendTokens: { name: 'Resend', row: 'delivery', label: 'resendToken', hint: 'resendHint' },
@@ -102,6 +105,7 @@ type DialogState =
         | 'background'
         | 'blacklist'
         | 'autoClean'
+        | 'trashRetentionDays'
         | 'forwardEmail'
         | 'webhook'
         | 'forwardRules'
@@ -723,6 +727,12 @@ export default function SystemSettingsPage({
             />
           ),
         }
+      case 'trashRetentionDays':
+        return {
+          title: tt('trashRetentionDays'),
+          desc: tt('trashRetentionHint'),
+          body: <TrashRetentionForm {...base} />,
+        }
       case 'autoClean':
         return {
           title: tt('autoClean'),
@@ -828,6 +838,9 @@ export default function SystemSettingsPage({
 
   const dlg = renderDialog()
   const s = setting
+  const trashDays = s.trashRetentionDays ?? 30
+  const customTrashDays = !TRASH_DAY_PRESETS.includes(trashDays)
+  const trashDayLabel = (n: number) => n === 1 ? tt('trashOneDay') : fmt(tt('trashDays'), { n })
   const availableDomains = new Set(s.domainList)
   const loginDomains = s.loginDomains?.filter(domain => availableDomains.has(domain)) ?? s.domainList
   const deliveryRow = (field: TokenField) => {
@@ -1201,6 +1214,27 @@ export default function SystemSettingsPage({
                     <StatusText on={false} tt={tt} />
                   )}
                   {configBtn(() => openDialog({ type: 'autoClean' }))}
+                </SysRow>
+                <SysRow id="trashRetentionDays" label={tt('trashRetentionDays')} hint={tt('trashRetentionHint')}>
+                  <Select
+                    label={tt('trashRetentionDays')}
+                    value={customTrashDays ? 0 : trashDays}
+                    onChange={(days) => {
+                      if (days === 0) openDialog({ type: 'trashRetentionDays' })
+                      else if (days !== trashDays) void changeField('trashRetentionDays', days)
+                    }}
+                    disabled={!canSet || saving}
+                    className="w-44"
+                    options={[
+                      ...TRASH_DAY_PRESETS.map((days) => ({ value: days, label: trashDayLabel(days) })),
+                      {
+                        value: 0,
+                        label: customTrashDays
+                          ? `${tt('trashRetentionCustom')} · ${trashDayLabel(trashDays)}`
+                          : tt('trashRetentionCustom'),
+                      },
+                    ]}
+                  />
                 </SysRow>
               </SettingGroup>
             </>

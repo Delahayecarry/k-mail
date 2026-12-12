@@ -83,6 +83,8 @@ import {
 import { MailReader } from './workspace/MailReader'
 import { SearchTools } from './workspace/SearchTools'
 import { useTabChanges } from '@/lib/tab-sync'
+import { TrashPanel } from './workspace/TrashPanel'
+import { moveWithUndo } from './workspace/trash-actions'
 import { useReadQueue } from './workspace/useReadQueue'
 import { translateOwnEmail } from '@/lib/translate'
 import { linkSourceOf } from '@/lib/link-guard'
@@ -115,7 +117,7 @@ import {
   type SysSettingSectionId,
 } from '@/components/admin/sys-settings/sections'
 
-type NavTab = 'inbox' | 'all' | 'starred' | 'sent' | 'drafts'
+type NavTab = 'inbox' | 'all' | 'starred' | 'sent' | 'drafts' | 'trash'
 type WorkspaceView = 'mail' | AdminView
 type MailQuickFilter = 'all' | 'unread' | 'code' | 'attachment'
 type MailboxKindFilter = 'all' | 'temp' | 'perm'
@@ -152,16 +154,6 @@ function countMatchingForCacheKey(key: string, items: EmailItem[]): number {
   return 0
 }
 
-interface PendingEmailDelete {
-  items: EmailItem[]
-  /** 删除时所在的列表（范围 + 搜索词），撤销时还在这个列表才原地放回 */
-  listId: string
-  removedCount: number
-  removedUnread: number
-  selectedId: number | null
-  drawerOpen: boolean
-}
-
 const UNDO_TOAST_MS = 5000
 
 const ADMIN_SQUIRCLE_TONES: Record<AdminView, string> = {
@@ -179,7 +171,7 @@ function readViewFromHash(): WorkspaceView {
   return isAdminView(raw) ? raw : 'mail'
 }
 
-const NAV_TABS: readonly NavTab[] = ['inbox', 'all', 'starred', 'sent', 'drafts']
+const NAV_TABS: readonly NavTab[] = ['inbox', 'all', 'starred', 'sent', 'drafts', 'trash']
 
 interface MailLocation {
   box: number | null
@@ -248,10 +240,15 @@ export function Workspace({
   const canDeleteEmail = hasPerm('email:delete')
   const canSendEmail = hasPerm('email:send') && config.send === 0
 
-  // 刷新前所在的邮箱、标签和邮件；没有发信权限时不恢复到已发送 / 草稿箱
+  const canOpenTab = (target: NavTab) => {
+    if (target === 'trash') return canDeleteEmail
+    if (target === 'sent' || target === 'drafts') return canSendEmail
+    return true
+  }
+  // 刷新前所在的邮箱、标签和邮件。无权限的标签退回收件箱。
   const [initialLocation] = useState<MailLocation>(() => {
     const loc = readMailLocationFromHash()
-    if ((loc.tab === 'sent' || loc.tab === 'drafts') && !canSendEmail) return { ...loc, tab: 'inbox', mail: null }
+    if (!canOpenTab(loc.tab)) return { ...loc, tab: 'inbox', mail: null }
     return loc.tab === 'drafts' ? { ...loc, mail: null } : loc
   })
   const [tab, setTab] = useState<NavTab>(initialLocation.tab)
@@ -267,7 +264,16 @@ export function Workspace({
   const [emails, setEmails] = useState<EmailItem[]>([])
   const emailsRef = useRef(emails)
   emailsRef.current = emails
-  const [selectedEmailId, setSelectedEmailId] = useState<number | null>(initialLocation.mail)
+  const [selectedEmailId, setSelectedEmailId] = useState<number | null>(initialLocation.tab === 'trash' ? null : initialLocation.mail)
+  const [selectedTrashId, setSelectedTrashId] = useState<number | null>(initialLocation.tab === 'trash' ? initialLocation.mail : null)
+  const [trashRevision, setTrashRevision] = useState(0)
+  const refreshTrash = () => setTrashRevision(n => n + 1)
+  useEffect(() => {
+    if (tab === 'trash' && !canDeleteEmail) {
+      setSelectedTrashId(null)
+      setTab('inbox')
+    }
+  }, [tab, canDeleteEmail])
   // 全部收件用抽屉显示详情，恢复到某封邮件时直接打开抽屉
   const [drawerOpen, setDrawerOpen] = useState(
     initialLocation.tab === 'all' && initialLocation.mail !== null
@@ -379,6 +385,7 @@ export function Workspace({
   const latestEmailIdRef = useRef<number>(0)
   const emailRequestRef = useRef(0)
   const listController = useRef<AbortController | null>(null)
+  const fetchingList = useRef(false)
   const listPendingRef = useRef(true)
   listPendingRef.current = listPending
   const listCacheRef = useRef(new Map<string, ListSnapshot>())
@@ -389,9 +396,8 @@ export function Workspace({
   const directory = useMailboxes(user.account, activeAccountId, hasPerm('account:query'), mailboxFilter, mailboxQuery)
   const { accounts, setAccounts, accountsLoaded, loadAccounts, pendingAccountDeletesRef, remaining } = directory
   // 删除邮件同理：按每次删除操作记录，撤销时放回原列表
-  const pendingEmailDeletesRef = useRef(new Map<number, PendingEmailDelete>())
+  const pendingEmailDeletesRef = useRef(new Set<number>())
   const sessionToken = useRef(localStorage.getItem('token'))
-  const emailDeleteSeqRef = useRef(0)
   const lastAdminViewRef = useRef<AdminView | null>(null)
   const adminNavRef = useRef<HTMLElement>(null)
 
@@ -425,7 +431,9 @@ export function Workspace({
     [emails, selectedEmailId]
   )
   // 小屏阅读邮件时详情占满整个工作区，收起上方的邮箱栏和筛选栏
-  const mobileReading = !tableMode && tab !== 'drafts' && Boolean(selectedEmail)
+  const mobileReading = tab === 'trash'
+    ? selectedTrashId !== null
+    : !tableMode && tab !== 'drafts' && Boolean(selectedEmail)
 
   const unreadCount = useMemo(() => {
     if (!inboxLike) return 0
@@ -443,6 +451,15 @@ export function Workspace({
     temp += remaining.temp
     return { all, temp, perm: all - temp }
   }, [accounts, remaining])
+
+  const folderNavRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const strip = folderNavRef.current
+    const active = strip?.querySelector<HTMLElement>('[data-active="true"]')
+    if (strip && active && strip.scrollWidth > strip.clientWidth) {
+      active.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    }
+  }, [tab, view, lang, mailboxCounts.all, mobileReading])
 
   const filteredAccounts = useMemo(() => {
     const base =
@@ -521,17 +538,18 @@ export function Workspace({
       box: activeAccount.accountId === user.account.accountId ? null : activeAccount.accountId,
       tab,
       mail:
-        tab === 'drafts' ? null : tab === 'all' ? (drawerOpen ? selectedEmailId : null) : selectedEmailId,
+        tab === 'trash' ? selectedTrashId : tab === 'drafts' ? null : tab === 'all' ? (drawerOpen ? selectedEmailId : null) : selectedEmailId,
     })
-  }, [view, restoringAccount, activeAccount.accountId, user.account.accountId, tab, selectedEmailId, drawerOpen])
+  }, [view, restoringAccount, activeAccount.accountId, user.account.accountId, tab, selectedEmailId, selectedTrashId, drawerOpen])
 
   // 浏览器后退、手动改地址时，按地址切换邮箱、标签和邮件
   const applyMailLocationRef = useRef((_loc: MailLocation) => {})
   applyMailLocationRef.current = (loc) => {
-    const nextTab = (loc.tab === 'sent' || loc.tab === 'drafts') && !canSendEmail ? 'inbox' : loc.tab
+    const nextTab = canOpenTab(loc.tab) ? loc.tab : 'inbox'
     setActiveAccountId(loc.box ?? user.account.accountId)
     setTab(nextTab)
-    setSelectedEmailId(nextTab === 'drafts' ? null : loc.mail)
+    setSelectedTrashId(nextTab === 'trash' ? loc.mail : null)
+    setSelectedEmailId(nextTab === 'drafts' || nextTab === 'trash' || nextTab !== loc.tab ? null : loc.mail)
     setDrawerOpen(nextTab === 'all' && loc.mail !== null)
   }
 
@@ -580,37 +598,26 @@ export function Workspace({
   const senderScope = tab === 'all' ? 'all' : `${tab}:${activeAccount.accountId}`
   const senderFilter =
     senderFilterEnabled && senderFilterState?.scope === senderScope ? senderFilterState.value : null
-  // 搜索或按发件人筛选时，列表只是当前范围的一部分：不进缓存，待删除邮件按实际出现的条数扣减
+  // 搜索和发件人筛选的结果不进缓存。
   const searchActive = searchQuery.trim() !== '' || senderFilter !== null || Boolean(serverQuick)
   const listId = JSON.stringify([scopeMatchKey, quickFilter, searchQuery, senderFilter && senderKey(senderFilter)])
-  const listIdRef = useRef(listId)
-  listIdRef.current = listId
 
-  /** 撤销窗口内的邮件还没真正删除，服务端返回时先剔除，总数也相应扣掉 */
+  /** 移入尚未确认时，过滤并发返回的旧列表。 */
   const stripPendingDeletes = useCallback(
     <P extends { list: EmailItem[]; total: number | null; unreadTotal: number | null }>(
       page: P
     ): P => {
-      const pending = Array.from(pendingEmailDeletesRef.current.values()).flatMap((p) => p.items)
-      if (pending.length === 0) return page
-      const ids = new Set(pending.map((m) => m.emailId))
-      const hidden = page.list.filter((m) => ids.has(m.emailId))
-      const counted = searchActive ? hidden : pending
-      const countIn = (items: EmailItem[]) =>
-        searchActive ? items.length : countMatchingForCacheKey(scopeMatchKey, items)
-      const unreadCounted = counted.filter((m) => m.unread === 0)
-      const totalCounted = scopeMatchKey.endsWith(':unread') ? unreadCounted : counted
+      const pending = pendingEmailDeletesRef.current
+      if (!pending.size) return page
+      const hidden = page.list.filter(m => pending.has(m.emailId))
       return {
         ...page,
-        list: hidden.length > 0 ? page.list.filter((m) => !ids.has(m.emailId)) : page.list,
-        total: page.total === null ? null : Math.max(0, page.total - countIn(totalCounted)),
-        unreadTotal:
-          page.unreadTotal === null
-            ? null
-            : Math.max(0, page.unreadTotal - countIn(unreadCounted)),
+        list: page.list.filter(m => !pending.has(m.emailId)),
+        total: page.total === null ? null : Math.max(0, page.total - hidden.length),
+        unreadTotal: page.unreadTotal === null ? null : Math.max(0, page.unreadTotal - hidden.filter(m => !m.unread).length),
       }
     },
-    [searchActive, scopeMatchKey]
+    []
   )
 
   const fetchEmailPage = useCallback(
@@ -710,10 +717,12 @@ export function Workspace({
 
   const loadEmails = useCallback(
     async (opts?: { silent?: boolean }) => {
+      if (tab === 'drafts' || tab === 'trash') return
       const requestId = ++emailRequestRef.current
       listController.current?.abort()
       const controller = new AbortController()
       listController.current = controller
+      fetchingList.current = true
       if (!opts?.silent) setLoadingEmails(true)
       try {
         const page = await fetchEmailPage(0, controller.signal)
@@ -740,6 +749,7 @@ export function Workspace({
         if (!opts?.silent) toast.error(err?.message || 'Failed to load emails')
       } finally {
         if (requestId === emailRequestRef.current) {
+          fetchingList.current = false
           setLoadingEmails(false)
           setListPending(false)
           setListReady(true)
@@ -752,6 +762,7 @@ export function Workspace({
   const loadMoreEmails = useCallback(async () => {
     // 滚动哨兵可能在一次渲染内连续触发，用 ref 而不是 state 挡住重复请求
     if (
+      tab === 'trash' || tab === 'drafts' ||
       loadingMoreRef.current ||
       loadingEmails ||
       listPending ||
@@ -781,7 +792,7 @@ export function Workspace({
       loadingMoreRef.current = false
       setLoadingMore(false)
     }
-  }, [loadingEmails, listPending, hasMoreEmails, emails, fetchEmailPage])
+  }, [tab, loadingEmails, listPending, hasMoreEmails, emails, fetchEmailPage])
 
   // 「仅未读」下当前页都被标为已读但服务端仍有未读时，自动续载下一页
   useEffect(() => {
@@ -818,6 +829,7 @@ export function Workspace({
 
   useEffect(() => () => {
     emailRequestRef.current++
+    fetchingList.current = false
     listController.current?.abort()
   }, [listId])
 
@@ -825,8 +837,19 @@ export function Workspace({
   // 看过的范围先用缓存即时显示再静默刷新；没看过的保留旧内容并淡化，新数据到达后一次性替换
   useEffect(() => {
     setBatchIds(new Set())
-    // 草稿箱是本地数据，不请求邮件列表
-    if (tab === 'drafts') {
+    // 回收站使用独立的列表与游标。离开时不能再显示清理前的缓存。
+    if (tab === 'trash') {
+      loadedCacheKeyRef.current = null
+      lastScopeIdRef.current = null
+      setBatchMode(false)
+      setListTab(tab)
+      setListReady(false)
+      setEmails([])
+      setEmailTotal(null)
+      setEmailUnreadTotal(null)
+      setHasMoreEmails(false)
+    }
+    if (tab === 'drafts' || tab === 'trash') {
       setListPending(false)
       setLoadingEmails(false)
       return
@@ -862,7 +885,7 @@ export function Workspace({
   }, [accountsLoaded, tab, mailboxCounts.all])
 
   // 刷新前打开的邮件不在第一页（或已被删除）时，取消选中，避免地址里留着打不开的邮件
-  const restoredMailRef = useRef(initialLocation.mail)
+  const restoredMailRef = useRef(initialLocation.tab === 'trash' ? null : initialLocation.mail)
   useEffect(() => {
     const restored = restoredMailRef.current
     if (restored === null || restoringAccount || listPending || !listReady) return
@@ -906,9 +929,7 @@ export function Workspace({
     notify: item => showMailToast(item, lang, mail => markEmailReadRef.current(mail)),
     merge: latest => {
       const known = new Set(emailsRef.current.map(m => m.emailId))
-      for (const pending of pendingEmailDeletesRef.current.values()) {
-        for (const item of pending.items) known.add(item.emailId)
-      }
+      for (const id of pendingEmailDeletesRef.current) known.add(id)
       const fresh = latest.filter(item => {
         if (known.has(item.emailId)) return false
         known.add(item.emailId)
@@ -924,13 +945,18 @@ export function Workspace({
       freshTimer.current = window.setTimeout(() => setFreshEmailIds(new Set()), 2600)
     },
     reload: () => {
-      if (tab !== 'drafts') void loadEmails({ silent: true })
+      if (tab !== 'drafts' && tab !== 'trash') void loadEmails({ silent: true })
     },
   }, setWsConnected)
 
   const publish = useTabChanges(user.userId, event => {
     listCacheRef.current.clear()
-    if (event.type === 'accounts') {
+    if (event.type === 'accounts' || event.type === 'delete' || event.type === 'restore' || event.type === 'purge') {
+      refreshTrash()
+    }
+    if (event.type === 'restore') {
+      liveScopeRef.current.reload()
+    } else if (event.type === 'accounts') {
       void loadAccounts()
       liveScopeRef.current.reload()
     } else if (event.type === 'sent') {
@@ -949,8 +975,17 @@ export function Workspace({
       setEmailTotal(prev => prev === null ? null : Math.max(0, prev - removed.length))
       setEmailUnreadTotal(prev => prev === null ? null : Math.max(0, prev - unread))
       if (selectedEmailId && ids.has(selectedEmailId)) setSelectedEmailId(null)
+      if (fetchingList.current || loadingMoreRef.current || removed.length === emailsRef.current.length) {
+        liveScopeRef.current.reload()
+      }
     }
   })
+
+  const onTrashChange = (type: 'restore' | 'purge', ids: number[]) => {
+    listCacheRef.current.clear()
+    publish({ type, ids })
+    if (type === 'restore') liveScopeRef.current.reload()
+  }
 
   const updateRead = useCallback((ids: number[], read: boolean) => {
     const idSet = new Set(ids)
@@ -1111,6 +1146,7 @@ export function Workspace({
     if (target && isPrimaryAccount(target) && ttlMinutes > 0) return
     try {
       const updated = await api.extendAccount(accountId, ttlMinutes)
+      refreshTrash()
       publish({ type: 'accounts' })
       setAccounts((prev) =>
         prev.map((a) => (a.accountId === accountId ? { ...a, ...updated } : a))
@@ -1179,6 +1215,7 @@ export function Workspace({
     pendingAccountDeletesRef.current.delete(accountId)
     try {
       await api.deleteAccount(accountId, { keepalive })
+      refreshTrash()
       publish({ type: 'accounts' })
     } catch (err: any) {
       if (keepalive) return
@@ -1187,15 +1224,11 @@ export function Workspace({
     }
   }
 
-  // 页面关闭或组件卸载（如退出登录）时，把还在撤销窗口内的删除立即提交
+  // 只有邮箱地址的删除仍然等到撤销期结束后才提交。
   useEffect(() => {
     const pendingAccounts = pendingAccountDeletesRef.current
-    const pendingEmails = pendingEmailDeletesRef.current
     const flush = () => {
       if (sessionToken.current !== localStorage.getItem('token')) return
-      for (const seq of Array.from(pendingEmails.keys())) {
-        void commitEmailDelete(seq, true)
-      }
       for (const id of Array.from(pendingAccounts.keys())) {
         void commitAccountDelete(id, true)
       }
@@ -1251,6 +1284,7 @@ export function Workspace({
       const chunk = entries.slice(i, i + 90)
       try {
         await api.batchDeleteAccounts(chunk.map((e) => e.acc.accountId))
+        refreshTrash()
         publish({ type: 'accounts' })
       } catch (err: any) {
         for (const entry of [...chunk].sort((a, b) => a.index - b.index)) {
@@ -1340,101 +1374,86 @@ export function Workspace({
     }
   }
 
-  const restoreDeletedEmails = (pending: PendingEmailDelete) => {
-    const cache = listCacheRef.current
-    if (listIdRef.current !== pending.listId) {
-      // 已切到别的列表，各缓存的数量都扣过了，直接丢弃并重新拉取
-      cache.clear()
-      liveScopeRef.current.reload()
-      return
-    }
-    for (const key of Array.from(cache.keys())) {
-      if (key !== loadedCacheKeyRef.current) cache.delete(key)
-    }
-    setEmails((prev) => {
-      const known = new Set(prev.map((m) => m.emailId))
-      const back = pending.items.filter((m) => !known.has(m.emailId))
-      if (back.length === 0) return prev
-      return [...prev, ...back].sort((a, b) => b.emailId - a.emailId)
-    })
-    if (pending.removedCount > 0) {
-      setEmailTotal((prev) => (prev === null ? prev : prev + pending.removedCount))
-    }
-    if (pending.removedUnread > 0) {
-      setEmailUnreadTotal((prev) => (prev === null ? prev : prev + pending.removedUnread))
-    }
-    if (pending.selectedId !== null) {
-      setSelectedEmailId(pending.selectedId)
-      if (pending.drawerOpen) setDrawerOpen(true)
-    }
-  }
-
-  const commitEmailDelete = async (seq: number, keepalive = false) => {
-    const pending = pendingEmailDeletesRef.current.get(seq)
-    if (!pending) return
-    pendingEmailDeletesRef.current.delete(seq)
-    try {
-      await api.deleteEmails(
-        pending.items.map((m) => m.emailId),
-        { keepalive }
-      )
-      publish({ type: 'delete', ids: pending.items.map(item => item.emailId) })
-    } catch (err: any) {
-      if (keepalive) return
-      restoreDeletedEmails(pending)
-      toast.error(err?.message || 'Delete failed')
-    }
-  }
-
   const deleteEmailsWithUndo = (targets: EmailItem[]) => {
-    if (targets.length === 0) return
-    const idSet = new Set(targets.map((m) => m.emailId))
-    const items = targets.map((m) => emails.find((e) => e.emailId === m.emailId) ?? m)
-    const removedUnread = inboxLike ? items.filter((m) => m.unread === 0).length : 0
-    const selectedId =
-      selectedEmailId !== null && idSet.has(selectedEmailId) ? selectedEmailId : null
-    const seq = ++emailDeleteSeqRef.current
-    pendingEmailDeletesRef.current.set(seq, {
-      items,
-      listId,
-      removedCount: items.length,
-      removedUnread,
-      selectedId,
-      drawerOpen,
-    })
-
-    const dropDeleted = (list: EmailItem[]) => list.filter((m) => !idSet.has(m.emailId))
+    if (!canDeleteEmail) return
+    const pending = pendingEmailDeletesRef.current
+    const items = targets.filter(m => !pending.has(m.emailId))
+    if (!items.length) return
+    const ids = items.map(m => m.emailId)
+    const idSet = new Set(ids)
+    for (const id of ids) pending.add(id)
+    const dropDeleted = (list: EmailItem[]) => list.filter(m => !idSet.has(m.emailId))
     setEmails(dropDeleted)
-    setEmailTotal((prev) => (prev === null ? prev : Math.max(0, prev - items.length)))
-    if (removedUnread > 0) {
-      setEmailUnreadTotal((prev) => (prev === null ? prev : Math.max(0, prev - removedUnread)))
+    setEmailTotal(prev => prev === null ? null : Math.max(0, prev - items.length))
+    if (inboxLike) {
+      const unread = items.filter(m => !m.unread).length
+      setEmailUnreadTotal(prev => prev === null ? null : Math.max(0, prev - unread))
     }
     patchCachedLists(dropDeleted, { deletedItems: items })
-    if (selectedId !== null) {
+    if (selectedEmailId !== null && idSet.has(selectedEmailId)) {
       setSelectedEmailId(null)
       setDrawerOpen(false)
     }
 
-    const commit = () => void commitEmailDelete(seq)
-    toast.success(
-      items.length > 1
-        ? t('emailsDeleted').replace('{n}', String(items.length))
-        : t('deletedSuccess'),
-      {
-        duration: UNDO_TOAST_MS,
-        action: {
-          label: t('undo'),
-          onClick: () => {
-            const pending = pendingEmailDeletesRef.current.get(seq)
-            if (!pending) return
-            pendingEmailDeletesRef.current.delete(seq)
-            restoreDeletedEmails(pending)
-          },
+    const sameSession = () => sessionToken.current === localStorage.getItem('token')
+    const generation = emailRequestRef.current
+    let confirmed = 0
+    const start = () => moveWithUndo(api, ids, sameSession, moved => {
+      const movedIds = moved.map(entry => entry.emailId)
+      confirmed += movedIds.length
+      for (const id of movedIds) pending.delete(id)
+      publish({ type: 'delete', ids: movedIds })
+      refreshTrash()
+    }, restored => {
+      refreshTrash()
+      onTrashChange('restore', restored)
+    })
+    // 先保存用户刚打开邮件产生的已读标记，避免它落到移入回收站之后。
+    const operation = readQueue.beforeMove(ids).then(start)
+    const notification = toast.success(t('movedToTrash').replace('{n}', String(items.length)), {
+      duration: UNDO_TOAST_MS,
+      action: {
+        label: t('undo'),
+        onClick: async () => {
+          const success = await (await operation).undo()
+          if (!success && sameSession()) {
+            refreshTrash()
+            liveScopeRef.current.reload()
+            toast.error(t('undoIncomplete'))
+          }
         },
-        onAutoClose: commit,
-        onDismiss: commit,
+      },
+    })
+    void operation.then(async action => {
+      const complete = await action.done
+      for (const id of ids) pending.delete(id)
+      if (!sameSession()) return
+      const sameList = generation === emailRequestRef.current
+      if (sameList && action.unconfirmed.length) {
+        // 断网时刷新也可能失败。仅回滚本列表未获确认的部分，恢复网络后以服务端为准。
+        const failed = new Set(action.unconfirmed)
+        const rollback = items.filter(m => failed.has(m.emailId))
+        setEmails(prev => {
+          const known = new Set(prev.map(m => m.emailId))
+          return [...prev, ...rollback.filter(m => !known.has(m.emailId))].sort((a, b) => b.emailId - a.emailId)
+        })
+        setEmailTotal(prev => prev === null ? null : prev + rollback.length)
+        if (inboxLike) {
+          const unread = rollback.filter(m => !m.unread).length
+          setEmailUnreadTotal(prev => prev === null ? null : prev + unread)
+        }
       }
-    )
+      // 删除时如有并发列表请求，重新校准服务端计数和游标。
+      if (!complete || !sameList || fetchingList.current || loadingMoreRef.current || items.length === emails.length) {
+        listCacheRef.current.clear()
+        liveScopeRef.current.reload()
+      }
+      if (!complete) {
+        if (!confirmed) toast.dismiss(notification)
+        refreshTrash()
+        toast.error(t('moveIncomplete'))
+      }
+    })
   }
 
   const handleDeleteEmail = (item: EmailItem) => deleteEmailsWithUndo([item])
@@ -1541,6 +1560,8 @@ export function Workspace({
   const selectTab = (next: NavTab) => {
     setView('mail')
     setTab(next)
+    setSelectedTrashId(null)
+    setDrawerOpen(false)
     setQuickFilter('all')
     setSelectedEmailId(null)
     setMobileMenuOpen(false)
@@ -1603,7 +1624,38 @@ export function Workspace({
           },
         ]
       : []),
+    ...(canDeleteEmail ? [{
+      id: 'trash' as NavTab,
+      label: t('trash'),
+      Icon: Trash2,
+      squircle: 'bg-gradient-to-b from-[#FB8977] to-[#D5584A]',
+    }] : []),
   ]
+
+  const railToggle = (
+    <button
+      type="button"
+      onClick={() =>
+        updateUiPreferences({
+          mailboxRailOpen: !uiPrefs.mailboxRailOpen,
+        })
+      }
+      title={t('toggleSidebar')}
+      className={cn(
+        'hidden h-7 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors md:inline-flex cursor-pointer',
+        uiPrefs.mailboxRailOpen
+          ? 'border-accent/35 bg-accent-soft text-accent-ink'
+          : 'border-line bg-surface/70 text-fg-2 hover:text-fg'
+      )}
+    >
+      {uiPrefs.mailboxRailOpen ? (
+        <PanelLeftClose className="h-3.5 w-3.5" />
+      ) : (
+        <PanelLeftOpen className="h-3.5 w-3.5" />
+      )}
+       <span className="font-mono text-[11px]">{mailboxCounts.all}</span>
+    </button>
+  )
 
   void tick
 
@@ -1835,7 +1887,7 @@ export function Workspace({
           lang={lang} layout={uiPrefs.mailboxLayout} standalone={standaloneScroll}
           items={filteredAccounts} total={mailboxCounts[mailboxFilter]} directory={directory}
           query={mailboxQuery} filter={mailboxFilter}
-          activeId={view === 'mail' && tab !== 'all' ? activeAccount.accountId : null}
+          activeId={view === 'mail' && tab !== 'all' && tab !== 'trash' ? activeAccount.accountId : null}
           copiedId={copiedAccountId} selection={selecting ? selectedAccountIds : null}
           isPrimary={isPrimaryAccount}
           onSelect={selecting ? toggleAccountSelected : selectAccount}
@@ -2308,7 +2360,7 @@ export function Workspace({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteEmail(item)}
-                                title={t('delete')}
+                                title={t('moveToTrash')}
                                 className="rounded p-1 text-fg-3 transition-colors hover:bg-red-500/15 hover:text-red-500 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -2470,35 +2522,14 @@ export function Workspace({
                 /* ========================================================== */
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                   {/* 第 1 层：顶部邮箱状态与实时指标横幅 */}
-                  <div
+                  {tab !== 'trash' && <div
                     className={cn(
                       'flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/35 px-3.5 py-2',
                       mobileReading && 'max-md:hidden'
                     )}
                   >
                     <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateUiPreferences({
-                            mailboxRailOpen: !uiPrefs.mailboxRailOpen,
-                          })
-                        }
-                        title={t('toggleSidebar')}
-                        className={cn(
-                          'hidden h-7 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors md:inline-flex cursor-pointer',
-                          uiPrefs.mailboxRailOpen
-                            ? 'border-accent/35 bg-accent-soft text-accent-ink'
-                            : 'border-line bg-surface/70 text-fg-2 hover:text-fg'
-                        )}
-                      >
-                        {uiPrefs.mailboxRailOpen ? (
-                          <PanelLeftClose className="h-3.5 w-3.5" />
-                        ) : (
-                          <PanelLeftOpen className="h-3.5 w-3.5" />
-                        )}
-                         <span className="font-mono text-[11px]">{mailboxCounts.all}</span>
-                      </button>
+                      {railToggle}
 
                       {/* 全部收件范围标识 / 当前邮箱一键复制胶囊 */}
                       {tab === 'all' ? (
@@ -2656,7 +2687,7 @@ export function Workspace({
                         </div>
                       )}
                     </div>
-                  </div>
+                  </div>}
 
                   {/* 第 2 层：ModelProbe 同款搜索框 + 文件夹胶囊 + 快速筛选胶囊 + 多选/刷新栏 */}
                   <div
@@ -2667,8 +2698,9 @@ export function Workspace({
                   >
                     {/* 小屏幕上拆成三行：搜索 + 操作按钮 / 文件夹 / 快速筛选 + 发件人筛选 */}
                     <div className="contents md:flex md:min-w-0 md:flex-1 md:flex-wrap md:items-center md:gap-2">
+                      {tab === 'trash' && railToggle}
                       {/* 主搜索框 */}
-                      <div className="relative min-w-0 grow basis-40 md:w-[236px] md:flex-none">
+                      {tab !== 'trash' && <div className="relative min-w-0 grow basis-40 md:w-[236px] md:flex-none">
                         <Search
                           className={cn(
                             'pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 transition-colors',
@@ -2705,10 +2737,10 @@ export function Workspace({
                             <X className="h-3 w-3" />
                           </button>
                         )}
-                      </div>
+                      </div>}
 
                       {/* 收件箱 / 全部收件 / 星标 / 已发送 分段胶囊 */}
-                      <div className="seg-track seg-track-scroll max-md:order-2 max-md:w-full">
+                      <div ref={folderNavRef} className="seg-track seg-track-scroll max-md:order-2 max-md:w-full">
                         {navItems.map((item) => (
                           <button
                             key={item.id}
@@ -2728,7 +2760,7 @@ export function Workspace({
                       </div>
 
                       {/* 全部 / 仅未读 / 验证码 / 含附件 快速过滤胶囊（草稿箱不需要） */}
-                      {tab !== 'drafts' && (
+                      {tab !== 'drafts' && tab !== 'trash' && (
                       <div className="seg-track max-md:order-3">
                         {(
                           [
@@ -2791,7 +2823,7 @@ export function Workspace({
                     </div>
 
                     {/* 多选批量操作 & 刷新按钮 */}
-                    <div className={cn('ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5 max-md:order-1', tab === 'drafts' && '!hidden')}>
+                    <div className={cn('ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5 max-md:order-1', (tab === 'drafts' || tab === 'trash') && '!hidden')}>
                       {batchMode && (
                         <>
                           <button
@@ -2819,7 +2851,7 @@ export function Workspace({
                                 >
                                   <Trash2 className="h-3 w-3" />
                                   <span>
-                                    {t('batchDelete')} ({batchIds.size})
+                                    {t('moveToTrash')} ({batchIds.size})
                                   </span>
                                 </button>
                               )}
@@ -2890,7 +2922,22 @@ export function Workspace({
                     )}
 
                     {/* 邮件列表与阅读详情区；草稿箱单独展示本地草稿 */}
-                    {tab === 'drafts' ? (
+                    {tab === 'trash' && canDeleteEmail ? (
+                      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                        <TrashPanel
+                          lang={lang}
+                          accounts={accounts}
+                          canQueryAccounts={hasPerm('account:query')}
+                          hasMoreAccounts={directory.more || remaining.all > 0}
+                          selectedId={selectedTrashId}
+                          onSelect={setSelectedTrashId}
+                          onChange={onTrashChange}
+                          onBackgroundChange={refreshTrash}
+                          revision={trashRevision}
+                          retentionDays={config.trashRetentionDays ?? 30}
+                        />
+                      </div>
+                    ) : tab === 'drafts' ? (
                       <DraftsPanel
                         drafts={drafts}
                         userId={user.userId}

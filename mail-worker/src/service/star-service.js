@@ -13,24 +13,15 @@ const starService = {
 
 	async add(c, params, userId) {
 		const { emailId } = params;
-		const email = await emailService.selectById(c, emailId);
-		if (!email) {
+		// 与移入回收站并发时也只操作正常邮件。
+		const result = await c.env.db.prepare(`INSERT INTO star(user_id, email_id)
+			SELECT e.user_id, e.email_id FROM email e
+			WHERE e.user_id = ? AND e.email_id = ? AND e.is_del = 0
+			AND NOT EXISTS (SELECT 1 FROM star s WHERE s.user_id = e.user_id AND s.email_id = e.email_id)`)
+			.bind(userId, emailId).run();
+		if (!result.meta.changes && (await emailService.selectById(c, emailId))?.userId !== userId) {
 			throw new BizError(t('starNotExistEmail'));
 		}
-		if (email.userId !== userId) {
-			throw new BizError(t('starNotExistEmail'));
-		}
-		const exist = await orm(c).select().from(star).where(
-			and(
-				eq(star.userId, userId),
-				eq(star.emailId, emailId)))
-			.get()
-
-		if (exist) {
-			return
-		}
-
-		await orm(c).insert(star).values({ userId, emailId }).run();
 	},
 
 	async cancel(c, params, userId) {
@@ -38,7 +29,9 @@ const starService = {
 		await orm(c).delete(star).where(
 			and(
 				eq(star.userId, userId),
-				eq(star.emailId, emailId)))
+				eq(star.emailId, emailId),
+				sql`EXISTS (SELECT 1 FROM email e WHERE e.email_id = ${star.emailId}
+					AND e.user_id = ${userId} AND e.is_del = 0)`))
 			.run();
 	},
 

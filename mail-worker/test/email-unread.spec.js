@@ -155,6 +155,25 @@ afterEach(() => {
 });
 
 describe('mailbox paging, summary and delivery', () => {
+	it('keeps star, unread status and attachments isolated from ordinary actions while in trash', async () => {
+		db.exec("INSERT INTO attachments(user_id, email_id, account_id, key) VALUES (1, 1, 1, 'document')");
+		const item = { emailId: 1 };
+		await starService.add(c, item, 1);
+		await starService.add(c, item, 1);
+		expect(await attService.list(c, item, 1)).toHaveLength(1);
+		db.exec('UPDATE email SET is_del=1 WHERE email_id=1');
+		await starService.cancel(c, item, 1);
+		await expect(starService.add(c, { emailId: 15 }, 1)).rejects.toThrow();
+		await emailService.read(c, { emailIds: [1, 2] }, 1);
+		expect(db.prepare('SELECT email_id FROM star').all()).toEqual([{ email_id: 1 }]);
+		expect(db.prepare('SELECT unread FROM email WHERE email_id IN (1,2) ORDER BY email_id').all())
+			.toEqual([{ unread: 0 }, { unread: 1 }]);
+		expect(await attService.list(c, item, 1)).toEqual([]);
+		db.exec('UPDATE email SET is_del=0 WHERE email_id=1');
+		await starService.cancel(c, item, 1);
+		expect(db.prepare('SELECT * FROM star').all()).toEqual([]);
+	});
+
 	it('searches beyond the first page, combining dates, flags, address, subject and literal wildcards', async () => {
 		db.exec(`UPDATE email SET code = '702133', subject = 'Welcome 50%_!', create_time = '2026-01-02 13:00:00'
 			WHERE email_id IN (1, 3, 11, 15, 16);

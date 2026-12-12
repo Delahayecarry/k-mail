@@ -363,7 +363,7 @@ export function MailTable({
                   <button
                     type="button"
                     onClick={() => onDelete(item)}
-                    title={t('delete')}
+                    title={t('moveToTrash')}
                     className="rounded p-1 text-fg-3 transition-colors hover:bg-red-500/15 hover:text-red-500 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />

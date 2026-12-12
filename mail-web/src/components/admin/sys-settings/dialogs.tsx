@@ -486,6 +486,44 @@ export function BlacklistForm({
   )
 }
 
+/* -------------------------------- 回收站 -------------------------------- */
+
+export function TrashRetentionForm({ setting, saving, onSave, tt, canSet }: BaseProps) {
+  const [text, setText] = useState(String(setting.trashRetentionDays ?? 30))
+  const days = Number(text)
+  const valid = Number.isSafeInteger(days) && days >= 1 && days <= 3650
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (valid && !saving && canSet) void onSave({ trashRetentionDays: days })
+      }}
+    >
+      <Field label={tt('trashRetentionDays')} hint={tt('trashRetentionRange')}>
+        <Input
+          autoFocus
+          aria-label={tt('trashRetentionDays')}
+          type="number"
+          inputMode="numeric"
+          required
+          min={1}
+          max={3650}
+          step={1}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          disabled={saving || !canSet}
+        />
+      </Field>
+      <DialogFooter>
+        <Button type="submit" variant="primary" disabled={!valid || saving || !canSet}>
+          {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+          {tt('save')}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
 /* -------------------------------- 自动清理 -------------------------------- */
 
 export function AutoCleanForm({ setting, saving, onSave, tt, canSet }: BaseProps) {

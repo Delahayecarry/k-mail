@@ -53,6 +53,7 @@ export const SEARCH_ENTRIES: SearchEntry[] = [
   { id: 'sendflare', section: 'email', group: 'delivery', label: 'sendflareToken', hint: 'sendflareHint', keywords: 'sendflare 发件 发信 api key' },
   { id: 'blacklist', section: 'email', group: 'governance', label: 'blackList', hint: 'blackListDesc', keywords: 'blacklist spam 垃圾 拦截' },
   { id: 'autoClean', section: 'email', group: 'governance', label: 'autoClean', hint: 'autoCleanDesc', keywords: 'cleanup retention 清理' },
+  { id: 'trashRetentionDays', section: 'email', group: 'governance', label: 'trashRetentionDays', hint: 'trashRetentionHint', keywords: 'trash recycle bin retention 回收站 保留时间 天数 过期' },
 
   { id: 'forwardEmail', section: 'push', group: 'pushChannels', label: 'otherEmail', hint: 'otherEmailDesc', keywords: 'forward 转发' },
   { id: 'webhook', section: 'push', group: 'pushChannels', label: 'webhook', hint: 'webhookDesc' },

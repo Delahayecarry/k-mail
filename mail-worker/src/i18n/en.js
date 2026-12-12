@@ -1,4 +1,7 @@
 const en = {
+	invalidTrashIds: 'Select 1–95 valid messages.',
+	invalidTrashQuery: 'Invalid trash filters.',
+	trashNotFound: 'This message was restored, expired or permanently deleted.',
 	invalidCleanupFilters: 'Choose a match mode and enter at least one valid cleanup filter.',
 	invalidCleanupDates: 'Provide a valid start and end time. The end must be after the start.',
 	cleanupPreviewRequired: 'The cleanup preview is missing, expired or out of date. Refresh the page and preview again.',
@@ -10,6 +13,7 @@ const en = {
 	notEmail: 'Invalid email',
 	notExistDomain: 'Email domain does not exist',
 	invalidLoginDomains: 'Select at least one available email domain or choose to display all domains.',
+	invalidTrashRetentionDays: 'Trash retention must be a whole number between 1 and 3650 days.',
 	isDelAccount: 'This Email has been deleted',
 	isRegAccount: 'This Email is already registered',
 	accountLimit: 'Email address limit reached',

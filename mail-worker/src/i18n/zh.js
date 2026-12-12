@@ -1,4 +1,7 @@
 const zh = {
+	invalidTrashIds: '请选择 1–95 封有效邮件',
+	invalidTrashQuery: '回收站筛选条件无效',
+	trashNotFound: '邮件已恢复、已过期或已被永久删除',
 	invalidCleanupFilters: '请至少填写一个有效的清理条件，并选择匹配方式',
 	invalidCleanupDates: '请同时填写有效的开始和结束时间，结束时间须晚于开始时间',
 	cleanupPreviewRequired: '清理预览缺失、已过期或条件有变，请刷新页面后重新预览',
@@ -10,6 +13,7 @@ const zh = {
 	notEmail: '非法邮箱',
 	notExistDomain: '不存在的邮箱域名',
 	invalidLoginDomains: '请选择至少一个当前可用的邮箱域名，或选择展示全部域名',
+	invalidTrashRetentionDays: '回收站保留天数必须是 1 到 3650 之间的整数',
 	isDelAccount: '该邮箱已被注销',
 	isRegAccount: '该邮箱已被注册',
 	accountLimit: '添加邮箱数量到达限制',

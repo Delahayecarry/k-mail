@@ -4,6 +4,8 @@ import result from '../model/result';
 import userContext from '../security/user-context';
 import attService from '../service/att-service';
 import subWorkerService from '../service/sub-worker-service';
+import trashService from '../service/trash-service';
+import { trashDetail, trashList } from '../service/trash-query';
 
 app.get('/email/list', async (c) => {
 	// 打开收件箱（第一页）时顺手从收信子服务器拉一次新邮件，拉到后通过 WebSocket 推给页面
@@ -29,8 +31,34 @@ app.get('/email/latest', async (c) => {
 });
 
 app.delete('/email/delete', async (c) => {
-	await emailService.delete(c, c.req.query(), userContext.getUserId(c));
-	return c.json(result.ok());
+	return c.json(result.ok(await emailService.delete(c, c.req.query(), userContext.getUserId(c))));
+});
+
+app.get('/email/trash/list', async c => {
+	return c.json(result.ok(await trashList(c, c.req.query(), userContext.getUserId(c))));
+});
+
+app.get('/email/trash/detail', async c => {
+	return c.json(result.ok(await trashDetail(c, c.req.query('trashId'), userContext.getUserId(c))));
+});
+
+app.post('/email/trash/restore', async c => {
+	const body = await c.req.json();
+	return c.json(result.ok(await trashService.restore(c, body?.trashIds, userContext.getUserId(c))));
+});
+
+app.post('/email/trash/purge', async c => {
+	const body = await c.req.json();
+	return c.json(result.ok(await trashService.purge(c, body?.trashIds, userContext.getUserId(c))));
+});
+
+app.get('/email/trash/empty/preview', async c => {
+	return c.json(result.ok(await trashService.previewEmpty(c, userContext.getUserId(c))));
+});
+
+app.post('/email/trash/empty', async c => {
+	const body = await c.req.json();
+	return c.json(result.ok(await trashService.empty(c, body?.preview, userContext.getUserId(c))));
 });
 
 app.get('/email/attList', async (c) => {

@@ -219,7 +219,9 @@ export interface EmailDetailProps {
   alwaysShowBack?: boolean
   /** 不传则不显示星标按钮 */
   onToggleStar?: (email: EmailItem) => void
-  onDelete: (email: EmailItem) => void
+  onDelete?: (email: EmailItem) => void
+  /** 工作台删除会进入回收站，管理中心仍为永久删除。 */
+  moveToTrash?: boolean
   /** 不传则不显示回复按钮（例如没有发件权限时） */
   onReply?: (email: EmailItem) => void
   /** 不传则不显示翻译按钮（翻译未开启时） */
@@ -234,6 +236,7 @@ export function EmailDetail({
   alwaysShowBack = false,
   onToggleStar,
   onDelete,
+  moveToTrash = false,
   onReply,
   onTranslate,
 }: EmailDetailProps) {
@@ -655,12 +658,12 @@ export function EmailDetail({
                   </button>
                 )}
 
-                {canDelete && (
+                {canDelete && onDelete && (
                   <button
                     type="button"
                     onClick={() => onDelete(email)}
-                    title={t('delete')}
-                    aria-label={t('delete')}
+                    title={t(moveToTrash ? 'moveToTrash' : 'delete')}
+                    aria-label={t(moveToTrash ? 'moveToTrash' : 'delete')}
                     className="group rc-pill-btn h-8 w-8 p-0 text-fg-2 hover:border-rose-500/40 hover:bg-rose-500/[0.09] hover:text-rose-600 dark:hover:border-rose-400/35 dark:hover:bg-rose-500/[0.14] dark:hover:text-rose-400"
                   >
                     <MailTrashIcon />

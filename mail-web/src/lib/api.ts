@@ -3,6 +3,7 @@ import type { ActionLink } from '../../../shared/action-link'
 const BASE_URL = import.meta.env.VITE_BASE_URL || '/api'
 
 export interface WebsiteConfig {
+  trashRetentionDays?: number
   register: number
   title: string
   manyEmail: number
@@ -116,6 +117,17 @@ export interface EmailItem {
   isStar?: number
   createTime: string
   attList?: AttachmentItem[]
+}
+
+export interface TrashEntry {
+  trashId: number
+  emailId: number
+  deletedAt: number
+  expiresAt: number
+}
+
+export interface TrashEmail extends EmailItem, TrashEntry {
+  accountEmail: string
 }
 
 export interface MailSender {
@@ -427,10 +439,38 @@ export const api = {
     }),
 
   deleteEmails: (emailIds: number[], opts?: { keepalive?: boolean }) =>
-    request('/email/delete', {
+    request<{ moved: TrashEntry[] }>('/email/delete', {
       method: 'DELETE',
       params: { emailIds: emailIds.join(',') },
       keepalive: opts?.keepalive,
+      timeout: 30000,
+    }),
+
+  getTrash: ({ signal, ...params }: {
+    before?: number; size?: number; accountId?: number; type?: 0 | 1; text?: string; signal?: AbortSignal
+  } = {}) => request<{ list: TrashEmail[]; total: number; hasMore: boolean }>('/email/trash/list', {
+    params, signal, timeout: 30000,
+  }),
+
+  getTrashDetail: (trashId: number, signal?: AbortSignal) =>
+    request<TrashEmail>('/email/trash/detail', { params: { trashId }, signal, timeout: 30000 }),
+
+  restoreTrash: (trashIds: number[]) =>
+    request<{ restored: number[] }>('/email/trash/restore', {
+      method: 'POST', body: { trashIds }, timeout: 30000,
+    }),
+
+  purgeTrash: (trashIds: number[]) =>
+    request<{ deleted: number[] }>('/email/trash/purge', {
+      method: 'POST', body: { trashIds }, timeout: 30000,
+    }),
+
+  previewEmptyTrash: () =>
+    request<{ count: number; preview: string }>('/email/trash/empty/preview', { timeout: 30000 }),
+
+  emptyTrash: (preview: string) =>
+    request<{ deleted: number; next: string | null }>('/email/trash/empty', {
+      method: 'POST', body: { preview }, timeout: 30000,
     }),
 
   sendEmail: (payload: {

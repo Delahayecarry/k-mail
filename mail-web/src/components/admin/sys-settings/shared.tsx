@@ -85,6 +85,7 @@ export interface SettingData {
   googleClientSecret: string
   googleSwitch: number
   autoCleanDays: number
+  trashRetentionDays: number
   autoCleanExclude: string
   webhookUrl: string
   webhookStatus: number
