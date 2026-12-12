@@ -18,9 +18,9 @@ const KIND_WORDING: Record<ActionLinkKind, RegExp> = {
   verify:
     /verif|confirm|activat|validat|authenticat|complete\s+(?:your\s+)?(?:registration|sign[\s-]?up)|验证|驗證|确认|確認|激活|啟用|启用|认证|認證|認証|有効化|인증|확인|best[äa]tig|v[ée]rifi|подтверд/i,
   login:
-    /sign[\s-]?in|log[\s-]?in|(?:magic|secure|one[\s-]?time)\s+(?:sign[\s-]?in\s+|log[\s-]?in\s+)?link|登录|登入|登錄|ログイン|로그인|iniciar\s+sesi[oó]n|se\s+connecter|anmelden|войти/i,
+    /\b(?:sign|log)[\s-]?in\b|\b(?:magic|secure|one[\s-]?time|passwordless)[\s-]+(?:(?:sign|log)[\s-]?in[\s-]+)?link\b|\bpasswordless\b|免密(?:码)?登录|登录|登入|登錄|ログイン|로그인|iniciar\s+sesi[oó]n|se\s+connecter|anmelden|войти/i,
   invite:
-    /accept|\bjoin\b|invitation|invite|加入|接受邀|邀请|邀請|招待|초대|rejoindre|beitreten|unirse/i,
+    /\baccept\b|\bjoin\b|invitation|invite|加入|接受邀|邀请|邀請|招待|초대|rejoindre|beitreten|unirse/i,
   // 身份核验、账户找回、异常活动审查：不是改密码，也不是普通的邮箱验证
   security:
     /verify\s+(?:your\s+|that\s+it['’]?s\s+)?identity|identity\s+(?:verification|check|confirmation)|confirm\s+(?:it['’]?s|it\s+is|that\s+it['’]?s)\s+you|prove\s+(?:you|that\s+you)|you['’]?re\s+(?:a\s+)?(?:real\s+)?(?:human|person)|real\s+person|not\s+a\s+robot|unusual|suspicious|unrecogni[sz]ed|unauthori[sz]ed|unlock\s+(?:your\s+)?account|account\s+(?:is\s+)?(?:locked|suspended|disabled|restricted)|recover\s+(?:your\s+)?account|account\s+recovery|restore\s+(?:access|your\s+account)|security\s+(?:check(?:up)?|alert|review)|review\s+(?:the\s+|this\s+|recent\s+)?(?:activity|sign[\s-]?in|login)|身份|真人|人机验证|(?:账户|账号|帐户|帳戶|帳號)(?:安全|异常|異常|已被?(?:锁定|鎖定|停用|限制|冻结|凍結))|异常(?:活动|登录|登入)|異常(?:活動|登入)|可疑|解锁|解鎖|解封|(?:找回|恢复|恢復)(?:你的|您的)?(?:账户|账号|帐户|帳戶|帳號)|本人確認|不正なアクセス|본인\s?확인|비정상/i,
@@ -28,15 +28,15 @@ const KIND_WORDING: Record<ActionLinkKind, RegExp> = {
 
 const KIND_URL: Record<ActionLinkKind, RegExp> = {
   // 单独的 recover 多是账户找回（如 Meta 的身份核验），只有带 password 才算重置密码
-  reset: /reset|forgot|passw(?:or)?d/i,
-  verify: /verif|confirm|activat|validat|opt-?in/i,
-  login: /magic|sign-?in|log-?in|passwordless|authenticate|\/auth\b|\bsso\b|\botp\b|callback/i,
-  invite: /invit|accept|\/join\b/i,
-  security: /checkpoint|unlock|\/recover(?:y)?(?:[/?#]|$)|account-?recovery|\/security\b|secure-?account|identity|\/challenge\b/i,
+  reset: /\b(?:reset(?:password)?|forgot(?:password)?|changepassword|setpassword|passwordreset|password|passwd)\b/i,
+  verify: /\b(?:verif(?:y|ication)|confirm(?:ation)?|activat(?:e|ion)|validat(?:e|ion)|opt-?in)(?:email|account|address|user|registration)?\b/i,
+  login: /\b(?:magic(?:link)?|sign-?in|log-?in|passwordless|authenticate|auth|sso|otp|callback)\b/i,
+  invite: /\b(?:invit(?:e|ation|ations|es)|accept|join)\b/i,
+  security: /\b(?:checkpoint|unlock|recover(?:y)?|account-?recovery|security|secure-?account|identity|challenge)\b/i,
 }
 
 const NEGATIVE_LABEL =
-  /unsubscribe|opt[\s-]?out|退订|退訂|取消订阅|取消訂閱|manage\s+(?:your\s+)?(?:preferences|notifications|subscription)|privacy|terms|\bhelp\b|support|contact|faq|view\s+(?:in|this|it)\s+(?:in\s+)?(?:your\s+)?(?:browser|email|online)|在浏览器中|download|app\s+store|google\s+play|learn\s+more|了解更多|report|举报|舉報|didn['’]?t\s+(?:request|sign|create|make|ask)|wasn['’]?t\s+(?:you|me)|not\s+you|secure\s+your\s+account|不是您|不是你|非本人|(?:没有|沒有|并未|並未|未曾)(?:申请|申請|请求|請求|进行|進行|操作)|block|disable|deactivate|cancel|revoke|decline|reject|拒绝|拒絕|sign[\s-]?out|log[\s-]?out|登出|退出登录|退出登錄/i
+  /unsubscribe|opt[\s-]?out|退订|退訂|取消订阅|取消訂閱|manage\s+(?:your\s+)?(?:preferences|notifications|subscription)|privacy|terms|\bhelp\b|support|contact|faq|view\s+(?:in|this|it)\s+(?:in\s+)?(?:your\s+)?(?:browser|email|online)|在浏览器中|download|app\s+store|google\s+play|learn\s+more|了解更多|report|举报|舉報|didn['’]?t\s+(?:request|sign|create|make|ask)|wasn['’]?t\s+(?:you|me)|not\s+you|secure\s+your\s+account|不是您|不是你|非本人|(?:没有|沒有|并未|並未|未曾)(?:申请|申請|请求|請求|进行|進行|操作)|\b(?:block|disable|deactivate|cancel|revoke|decline|reject)\b|取消|撤销|撤銷|拒绝|拒絕|sign[\s-]?out|log[\s-]?out|登出|退出登录|退出登錄/i
 
 /** 真正的邀请邮件会说明“谁邀请了你加入什么”；营销邮件里的 “Accept the invite”、问卷里的“诚挚邀请你”不算 */
 const INVITE_EVIDENCE =
@@ -57,8 +57,12 @@ const SOCIAL_HOST =
 const SUPPORT_PATH = /\/(?:help|support|faq|docs?|privacy|terms|legal|polic(?:y|ies)|about|blog|status|contact)(?:[/?#.]|$)/i
 
 /** 路径段或参数值里的长随机串，是一次性链接的典型特征 */
-const OPAQUE_TOKEN = /[A-Za-z0-9_\-.~%]{20,}/
+const OPAQUE_TOKEN = /[A-Za-z0-9.~%]{20,}|(?=[\w.~%-]{20})[a-zA-Z_.~%-]{0,19}\d/
 
+const NEGATIVE_PATH = /(?:^|\/)(?:log-?out|sign-?out|cancel|revoke|decline|reject|deactivate|unsubscribe|opt-?out)(?:[/?#._-]|$)/i
+const GENERIC_LOGIN = /^\/(?:(?:accounts?|users?|auth)\/)?(?:log-?in|sign-?in|auth|sso)\/?$/i
+const ONE_TIME_PATH = /\b(?:magic-?link|passwordless|one-time|single-use)\b/i
+const TOKEN_PARAM = /(?:^|[?&#])(?:(?:access|login|auth|verify|reset|confirmation|activation)[_-]?)?(?:token|ticket|code|key|hash|signature|secret|oobCode|token_hash)=[^&#]+/i
 const ACCEPT_HTML = 7
 const ACCEPT_TEXT = 5
 
@@ -74,8 +78,12 @@ function lastClause(text: string): string {
 
 function parseHttpUrl(raw: string): URL | null {
   try {
-    const url = new URL(raw.trim())
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null
+    const value = raw.trim()
+    if (!/^https?:\/\/[^\s\\<>"\u0000-\u001f]+$/i.test(value)) return null
+    const url = new URL(value)
+    if (url.username || url.password || EXCLUDED_URL.test(url.href) || SOCIAL_HOST.test(url.hostname)) return null
+    if (/^(?:help|support|docs|status)\./i.test(url.hostname)) return null
+    return url
   } catch {
     return null
   }
@@ -93,6 +101,7 @@ function precedingText(anchor: Element): string {
     let text = ''
     let sibling = node.previousSibling
     while (sibling && text.length < 240) {
+      if (sibling.nodeName === 'A') return squash(text).slice(-240)
       text = `${sibling.textContent || ''} ${text}`
       sibling = sibling.previousSibling
     }
@@ -139,20 +148,36 @@ function pickBest(candidates: Scored[], threshold: number): ActionLink | null {
   }
 }
 
+/** 摘要截断时，仅对主题或摘要里有明确操作提示的邮件补读。 */
+export function hasActionIntent(text: string): boolean {
+  return matchKind(KIND_WORDING, text) !== null
+}
+
 function urlSignals(url: URL) {
-  const pathAndQuery = `${url.pathname}${url.search}`
-  let decoded = pathAndQuery
+  // # 路由也能说明意图。仅解码用于分类的副本，保留原始地址的参数、片段和编码。
+  const path = url.pathname + url.hash.split('?')[0]
+  let decoded = path
   try {
-    decoded = decodeURIComponent(pathAndQuery)
+    decoded = decodeURIComponent(path)
   } catch {
     /* 保留原样 */
   }
+  const route = decoded.replace(/_/g, '-')
+  // 只接受明确描述动作的参数，不让 next、redirect 等嵌套地址改变当前操作。
+  const actions: string[] = []
+  let opaque = OPAQUE_TOKEN.test(path) || TOKEN_PARAM.test(url.search + url.hash)
+  for (const [key, value] of url.searchParams) {
+    if (/^(mode|action|type|purpose)$/i.test(key)) actions.push(value.replace(/_/g, '-'))
+    else if (/^(verify|reset|confirm|activation|login|invite)(?:[_-]?token)?$/i.test(key)) actions.push(key.replace(/[_-]?token$/i, ''))
+    if (!/^(?:utm_|redirect|next|return|url)/i.test(key) && OPAQUE_TOKEN.test(value)) opaque = true
+  }
+  const kind = matchKind(KIND_URL, actions.join(' ')) || matchKind(KIND_URL, route)
   return {
-    kind: matchKind(KIND_URL, decoded),
-    // 魔法链接常把一次性令牌放在 # 片段里
-    opaque: OPAQUE_TOKEN.test(pathAndQuery) || OPAQUE_TOKEN.test(url.hash),
-    homepage: url.pathname.replace(/\/+$/, '') === '' && !url.search && !url.hash,
-    supportPage: SUPPORT_PATH.test(url.pathname),
+    kind,
+    opaque,
+    oneTime: ONE_TIME_PATH.test(route),
+    excluded: NEGATIVE_PATH.test(route) || SUPPORT_PATH.test(route) || actions.some(action => NEGATIVE_PATH.test(action))
+      || (!opaque && GENERIC_LOGIN.test(route)) || (url.pathname.replace(/\/+$/, '') === '' && !url.search && !url.hash),
   }
 }
 
@@ -161,42 +186,36 @@ function headlineText(doc: Document): string {
   const heading = doc.querySelector('h1, h2, h3')
   const headingText = squash(heading?.textContent)
   if (headingText) return headingText.slice(0, 160)
-  const body = doc.body.cloneNode(true) as HTMLElement
-  body.querySelectorAll('style, script').forEach((el) => el.remove())
-  body.querySelectorAll<HTMLElement>('[style]').forEach((el) => {
-    if (/display\s*:\s*none|mso-hide\s*:\s*all/i.test(el.getAttribute('style') || '')) el.remove()
-  })
-  return squash(body.textContent).slice(0, 160)
+  return squash(doc.body.textContent).slice(0, 160)
 }
 
-function fromAnchors(html: string, subject: string, subjectKind: ActionLinkKind | null, parse: (html: string) => Document): ActionLink | null {
-  if (!/<a\s/i.test(html)) return null
-  const doc = parse(html)
-  const headlineKind = matchKind(KIND_WORDING, headlineText(doc))
-  const inviteEvident = INVITE_EVIDENCE.test(`${subject} ${squash(doc.body.textContent).slice(0, 2000)}`)
+export interface ActionAnchor {
+  href: string
+  label: string
+  context: string
+  button: boolean
+  imageOnly: boolean
+}
+
+/** 列表的流式 HTML 解析与详情的 DOM 解析共用分类和排序。 */
+export function extractAnchorActionLink(anchors: ActionAnchor[], subject: string, headline: string, introduction: string): ActionLink | null {
+  const subjectKind = matchKind(KIND_WORDING, subject)
+  const headlineKind = matchKind(KIND_WORDING, headline)
+  const inviteEvident = INVITE_EVIDENCE.test(subject + ' ' + introduction)
   const candidates: Scored[] = []
 
-  for (const anchor of Array.from(doc.querySelectorAll('a[href]'))) {
-    const url = parseHttpUrl(anchor.getAttribute('href') || '')
-    if (!url || EXCLUDED_URL.test(url.href) || SOCIAL_HOST.test(url.hostname)) continue
-
-    const image = anchor.querySelector('img')
-    const visibleText = squash(anchor.textContent)
-    const label =
-      visibleText ||
-      squash(image?.getAttribute('alt')) ||
-      squash(anchor.getAttribute('title')) ||
-      squash(anchor.getAttribute('aria-label'))
-    // 链接文字就是网址本身时，文字不携带意图，只能靠上下文
+  for (const anchor of anchors) {
+    const url = parseHttpUrl(anchor.href)
+    if (!url) continue
+    const { label, context, button: isButton } = anchor
     const labelIsUrl = /^https?:\/\//i.test(label)
-    const context = precedingText(anchor)
     const signals = urlSignals(url)
+    if (signals.excluded || (!labelIsUrl && NEGATIVE_LABEL.test(label)) || NEGATIVE_LABEL.test(lastClause(context))) continue
 
     const labelKind = labelIsUrl ? null : matchKind(KIND_WORDING, label)
     const contextKind = matchKind(KIND_WORDING, context)
-    const isButton = looksLikeButton(anchor)
     // “继续”“Open”这类通用按钮本身不说明意图，交给整封邮件的标题 / 主题判断
-    const genericButton = !labelIsUrl && !labelKind && isButton && GENERIC_CTA.test(label)
+    const genericButton = !labelIsUrl && !labelKind && (isButton || signals.opaque) && GENERIC_CTA.test(label)
     // 文字说明比网址路径可靠：Meta 的身份核验走 /recover/，邮箱验证也常落到 /auth/callback
     const kind =
       labelKind || contextKind || signals.kind || (genericButton ? headlineKind || subjectKind : null)
@@ -218,14 +237,13 @@ function fromAnchors(html: string, subject: string, subjectKind: ActionLinkKind 
     if (subjectKind === kind) score += 3
     else if (headlineKind === kind) score += 2
 
-    if (!labelIsUrl && NEGATIVE_LABEL.test(label)) score -= 8
-    // “如果不是你本人操作，请点这里”之类紧挨着链接的否定说明；只看链接前的最后一句
-    if (NEGATIVE_LABEL.test(lastClause(context))) score -= 6
-    if (signals.homepage || signals.supportPage) score -= 4
-    if (!visibleText && image) score -= 3
+    if (anchor.imageOnly) score -= 3
+    // 普通页眉和页脚的登录入口没有本次操作的凭据，不能当成免密登录。
+    if (kind === 'login' && !signals.opaque && !signals.oneTime && !CONTEXT_CTA.test(context)) continue
     // “登录 / 加入”在页眉页脚里随处可见，没有主题或上文佐证就不算一次性链接；
     // 但按钮文字和网址都指向同一意图、且带一次性令牌时，本身就足以说明
-    const selfEvident = labelKind === kind && signals.kind === kind && signals.opaque
+    const selfEvident = signals.kind === kind && signals.opaque && (labelKind === kind || signals.oneTime)
+    if (signals.oneTime && kind === 'login') score += 2
     const corroborated = subjectKind === kind || headlineKind === kind || contextKind === kind
     if ((kind === 'login' || kind === 'invite') && !corroborated && !selfEvident) {
       score -= 4
@@ -237,6 +255,27 @@ function fromAnchors(html: string, subject: string, subjectKind: ActionLinkKind 
   return pickBest(candidates, ACCEPT_HTML)
 }
 
+function fromAnchors(html: string, subject: string, parse: (html: string) => Document): ActionLink | null {
+  if (!/<a\s/i.test(html)) return null
+  const doc = parse(html)
+  doc.querySelectorAll('script, style, template, [hidden], [aria-hidden="true"]').forEach(el => el.remove())
+  doc.querySelectorAll('[style]').forEach(el => {
+    if (/display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all/i.test(el.getAttribute('style') || '')) el.remove()
+  })
+  const anchors = Array.from(doc.querySelectorAll('a[href]'), anchor => {
+    const image = anchor.querySelector('img')
+    const text = squash(anchor.textContent)
+    return {
+      href: anchor.getAttribute('href') || '',
+      label: text || squash(image?.getAttribute('alt')) || squash(anchor.getAttribute('title')) || squash(anchor.getAttribute('aria-label')),
+      context: precedingText(anchor),
+      button: looksLikeButton(anchor),
+      imageOnly: !text && !!image,
+    }
+  })
+  return extractAnchorActionLink(anchors, subject, headlineText(doc), squash(doc.body.textContent).slice(0, 2000))
+}
+
 /** 摘要页可限制评分的完整 URL 数量，避免切断带嵌套跳转参数的地址。 */
 export function extractTextActionLink(text: string, subject: string, maxLinks = Infinity): ActionLink | null {
   if (!/https?:\/\//i.test(text)) return null
@@ -244,15 +283,18 @@ export function extractTextActionLink(text: string, subject: string, maxLinks = 
   const inviteEvident = INVITE_EVIDENCE.test(`${subject} ${text.slice(0, 2000)}`)
   const candidates: Scored[] = []
   let seen = 0
+  let previousEnd = 0
   for (const match of text.matchAll(/https?:\/\/[^\s<>"'）】]+/gi)) {
     if (++seen > maxLinks) break
-    const url = parseHttpUrl(match[0].replace(/[.,;:!?)\]}>。，；！？]+$/, ''))
-    if (!url || EXCLUDED_URL.test(url.href) || SOCIAL_HOST.test(url.hostname)) continue
+    const context = squash(text.slice(Math.max(previousEnd, match.index - 240), match.index))
+    previousEnd = match.index + match[0].length
+    const url = parseHttpUrl(match[0].replace(/&amp;/gi, '&').replace(/[.,;:!?)\]}>。，；！？]+$/, ''))
+    if (!url) continue
 
-    const context = squash(text.slice(Math.max(0, match.index - 240), match.index))
     const signals = urlSignals(url)
+    if (signals.excluded || NEGATIVE_LABEL.test(lastClause(context))) continue
     const contextKind = matchKind(KIND_WORDING, context)
-    const kind = contextKind || signals.kind
+    const kind = contextKind || signals.kind || (signals.opaque && CONTEXT_CTA.test(context) ? subjectKind : null)
     if (!kind) continue
     if (kind === 'invite' && !inviteEvident) continue
     if (!signals.kind && !CONTEXT_CTA.test(context)) continue
@@ -264,15 +306,14 @@ export function extractTextActionLink(text: string, subject: string, maxLinks = 
     if (contextKind === kind) score += 4
     if (CONTEXT_CTA.test(context)) score += 1
     if (subjectKind === kind) score += 3
-    if (signals.homepage || signals.supportPage) score -= 4
-    if (NEGATIVE_LABEL.test(context.slice(-60))) score -= 6
+    if (kind === 'login' && !signals.opaque && !signals.oneTime && !CONTEXT_CTA.test(context)) continue
 
     candidates.push({ url, kind, score })
   }
   return pickBest(candidates, ACCEPT_TEXT)
 }
 
-/** 从邮件中找出最可能需要用户点击的验证 / 登录 / 重置密码 / 邀请链接 */
+/** 从邮件中找出最可能需要用户点击的验证、登录、重置密码、邀请或账户安全链接 */
 export function extractActionLink(
   html?: string | null,
   text?: string | null,
@@ -280,8 +321,7 @@ export function extractActionLink(
   parse: (html: string) => Document = source => new DOMParser().parseFromString(source, 'text/html')
 ): ActionLink | null {
   if (html) {
-    const subjectKind = matchKind(KIND_WORDING, subject || '')
-    const found = fromAnchors(html, subject || '', subjectKind, parse)
+    const found = fromAnchors(html, subject || '', parse)
     if (found) return found
   }
   return text ? extractTextActionLink(text, subject || '') : null

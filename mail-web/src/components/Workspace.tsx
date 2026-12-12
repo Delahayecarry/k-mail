@@ -59,7 +59,7 @@ import { MailboxList } from './workspace/MailboxList'
 import { splitEmailAddress } from './workspace/mailbox-groups'
 import { creationDomains, sendingQuota } from './workspace/limits'
 import { WindowedRows } from './workspace/WindowedRows'
-import { getMailInsight } from '@/lib/mail-insight'
+import { getMailInsight, type ActionLink } from '@/lib/mail-insight'
 import {
   cn,
   copyToClipboard,
@@ -424,10 +424,27 @@ export function Workspace({
   const restoringAccount =
     directory.restoring || (!accountsLoaded && !accounts.some((a) => a.accountId === activeAccountId))
 
+  // 超长模板的按钮可能落在摘要之外。仅在当前工作台记住已读详情补出的链接，供切换列表后复用。
+  const [detailLinks, setDetailLinks] = useState(() => new Map<number, ActionLink>())
+  const rememberActionLink = useCallback((id: number, link: ActionLink) => {
+    setDetailLinks(prev => {
+      if (prev.has(id)) return prev
+      const next = new Map(prev)
+      if (next.size >= EMAIL_PAGE_SIZE) next.delete(next.keys().next().value!)
+      next.set(id, link)
+      return next
+    })
+  }, [])
+
   const filteredEmails = useMemo(() => {
     // 仅未读下，点击后立即移除已读项；其余筛选和分页交给服务器。
-    return onlyUnread ? emails.filter(e => e.unread === 0) : emails
-  }, [emails, onlyUnread])
+    const visible = onlyUnread ? emails.filter(e => e.unread === 0) : emails
+    if (!detailLinks.size) return visible
+    return visible.map(item => {
+      const link = item.summaryOnly && !item.actionLink && detailLinks.get(item.emailId)
+      return link ? { ...item, actionLink: link } : item
+    })
+  }, [emails, onlyUnread, detailLinks])
 
   // 点击通知时对应邮箱可能还没加载，先用通知摘要按 ID 打开正文。
   const selectedEmail = useMemo(
@@ -2426,7 +2443,7 @@ export function Workspace({
                     {/* 底部状态条：验证码 / 链接快捷胶囊 + 附件标记 */}
                     {(item.code || link || attCount > 0) && (
                       <div className="mt-2 flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                           {item.code && (
                             <CodeChip
                               code={item.code}
@@ -3016,6 +3033,7 @@ export function Workspace({
                               >
                                 <MailReader
                                   email={selectedEmail}
+                                  onActionLink={rememberActionLink}
                                   lang={lang}
                                   canDelete={canDeleteEmail}
                                   alwaysShowBack
@@ -3071,6 +3089,7 @@ export function Workspace({
                         >
                           <MailReader
                             email={selectedEmail}
+                            onActionLink={rememberActionLink}
                             lang={lang}
                             canDelete={canDeleteEmail}
                             onBack={() => setSelectedEmailId(null)}

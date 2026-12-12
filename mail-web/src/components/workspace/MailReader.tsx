@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { api, type EmailItem } from '@/lib/api'
+import { getMailInsight, type ActionLink } from '@/lib/mail-insight'
 import { EmailDetail, type EmailDetailProps } from '../EmailDetail'
 
 /** 缓存仅随当前阅读区存活；已读、星标等可变状态始终以当前列表为准。 */
-export function MailReader(props: EmailDetailProps) {
+export function MailReader({ onActionLink, ...props }: EmailDetailProps & {
+  onActionLink: (emailId: number, link: ActionLink) => void
+}) {
   const { email, lang, onBack } = props
   const id = email?.summaryOnly ? email.emailId : null
   const cache = useRef(new Map<number, EmailItem>())
@@ -35,6 +38,12 @@ export function MailReader(props: EmailDetailProps) {
   const detail = useMemo(() => loaded && loaded.emailId === id
     ? { ...loaded, unread: email?.unread ?? loaded.unread, isStar: email?.isStar, status: email?.status ?? loaded.status, message: email?.message }
     : null, [loaded, id, email])
+
+  useEffect(() => {
+    if (!detail || email?.actionLink) return
+    const { link } = getMailInsight(detail)
+    if (link) onActionLink(detail.emailId, link)
+  }, [detail, email?.actionLink, onActionLink])
 
   if (!email || !id) return <EmailDetail {...props} moveToTrash />
   if (!detail) {

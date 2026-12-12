@@ -277,7 +277,7 @@ export function MailTable({
     batchMode ? '1.125rem' : null,
     'minmax(7rem, 0.7fr)',
     'minmax(0, 2fr)',
-    '9.75rem',
+    'clamp(9.75rem, 21cqw, 14rem)',
     showMailbox ? 'minmax(8rem, 0.9fr)' : null,
     '4.25rem',
   ]
@@ -323,16 +323,15 @@ export function MailTable({
 
             const chips = (
               <>
-                {item.code ? (
+                {item.code && (
                   <CodeChip
                     code={item.code}
                     copied={copiedCodeId === item.emailId}
                     title={t('copyCode')}
                     onCopy={(e) => onCopyCode(e, item)}
                   />
-                ) : link ? (
-                  <LinkChip link={link} lang={lang} source={linkSourceOf(item)} />
-                ) : null}
+                )}
+                {link && <LinkChip link={link} lang={lang} source={linkSourceOf(item)} />}
                 {attCount > 0 && (
                   <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10.5px] text-fg-3">
                     <Paperclip className="h-3 w-3" />
@@ -436,7 +435,7 @@ export function MailTable({
                 {/* 宽容器：列对齐的单行表格 */}
                 <div
                   style={{ gridTemplateColumns }}
-                  className="hidden h-[42px] items-center gap-x-3 px-4 @3xl:grid"
+                  className="hidden min-h-[42px] items-center gap-x-3 px-4 py-1 @3xl:grid"
                 >
                   {checkbox}
                   <div className="flex min-w-0 items-center gap-2">
@@ -463,7 +462,7 @@ export function MailTable({
                     </span>
                     {summary && <span className="text-fg-3"> — {summary}</span>}
                   </div>
-                  <div className="flex min-w-0 items-center gap-1.5">{chips}</div>
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">{chips}</div>
                   {showMailbox && <MailboxTag address={item.toEmail} />}
                   {timeCell}
                 </div>
@@ -506,8 +505,8 @@ export function MailTable({
                       </p>
                     )}
                     {(item.code || link || attCount > 0 || showMailbox) && (
-                      <div className="mt-1.5 flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">{chips}</div>
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">{chips}</div>
                         {showMailbox && <MailboxTag address={item.toEmail} compact />}
                       </div>
                     )}

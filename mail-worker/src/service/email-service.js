@@ -1,7 +1,7 @@
 import orm from '../entity/orm';
 import email from '../entity/email';
 import { emailListColumns, emailBriefColumns } from '../lib/email-list-columns';
-import { summaryColumns, summarize, listText } from './mail-summary';
+import { summaryColumns, summarizePage, listText } from './mail-summary';
 import { adminMailSearch, mailSearch } from './mail-search';
 import { previewBatchDelete, batchDelete } from './mail-cleanup-service';
 import { activitySegments } from './analysis-period';
@@ -226,7 +226,7 @@ const emailService = {
 			latestEmail = { emailId: list[0].emailId, accountId: list[0].accountId, userId };
 		}
 		if (summary) {
-			summarize(list);
+			await summarizePage(c, list);
 		} else if (full) {
 			await this.emailAddAtt(c, list);
 		} else {
@@ -1336,7 +1336,7 @@ const emailService = {
 			.orderBy(Number(params.forward) === 1 ? asc(email.emailId) : desc(email.emailId))
 			.limit(50);
 
-		if (summary) return summarize(list);
+		if (summary) return summarizePage(c, list);
 		await this.emailAddAtt(c, list);
 		for (const item of list) {
 			item.listText = this.toListText(item);
@@ -1450,7 +1450,7 @@ const emailService = {
 		let [list, totalRow, latestEmail] = await Promise.all([listQuery, totalQuery, latestEmailQuery]);
 
 		if (summary) {
-			summarize(list);
+			await summarizePage(c, list);
 		} else if (full) {
 			await this.emailAddAtt(c, list);
 			for (const item of list) {
@@ -1492,7 +1492,7 @@ const emailService = {
 			.orderBy(Number(params.forward) === 1 ? asc(email.emailId) : desc(email.emailId))
 			.limit(50);
 
-		if (summary) return summarize(list);
+		if (summary) return summarizePage(c, list);
 		await this.emailAddAtt(c, list);
 		for (const item of list) {
 			item.listText = this.toListText(item);

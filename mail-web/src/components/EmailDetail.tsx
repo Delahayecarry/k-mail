@@ -690,7 +690,7 @@ export function EmailDetail({
 
           {/* 2. 验证码与确认链接高光指标条 (ModelProbe 绿色通过率指标卡同款) */}
           {(email.code || actionLink) && (
-            <div className="surface-card overflow-hidden border-accent/25 bg-accent-soft/75">
+            <div className="@container surface-card overflow-hidden border-accent/25 bg-accent-soft/75">
               {email.code && (
                 <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-3">
@@ -759,19 +759,19 @@ export function EmailDetail({
                     email.code && 'border-t border-accent/15'
                   )}
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+                  <div className="flex min-w-0 grow basis-56 items-center gap-2 text-xs">
                     <Link2 className="h-3.5 w-3.5 shrink-0 text-accent" />
                     <span className="shrink-0 font-medium text-fg">
                       {t(ACTION_LINK_LABEL_KEY[actionLink.kind])}
                     </span>
-                    <span className="shrink-0 rounded-full border border-line bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-accent-ink">
+                    <span title={actionLink.hostname} className="max-w-[65%] truncate rounded-full border border-line bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-accent-ink">
                       {actionLink.hostname}
                     </span>
-                    <span className="hidden truncate font-mono text-[11px] text-fg-3 sm:inline">
+                    <span className="hidden min-w-0 flex-1 truncate font-mono text-[11px] text-fg-3 @lg:inline">
                       {actionLink.url}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="ml-auto flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
                       onClick={handleCopyLink}
@@ -783,7 +783,7 @@ export function EmailDetail({
                       ) : (
                         <Copy className="h-3 w-3 opacity-75" />
                       )}
-                      <span className="hidden sm:inline">
+                      <span>
                         {copiedLink ? t('copied') : t('copyLink')}
                       </span>
                     </button>

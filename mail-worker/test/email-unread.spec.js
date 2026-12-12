@@ -350,6 +350,49 @@ describe('mailbox paging, summary and delivery', () => {
 		expect(detail.list[0].content).toBe(html);
 	});
 
+	it('keeps complete login links in inbox, live, starred and admin summaries across large and multipart templates', async () => {
+		db.exec("CREATE TABLE user(user_id INTEGER PRIMARY KEY,email TEXT); INSERT INTO user VALUES (1,'admin@example.test')");
+		const subject = 'Your secure link to Example is here';
+		const layout = '<table>' + '<tr><td>&nbsp;</td></tr>'.repeat(300) + '</table>';
+		const templates = [
+			{ prefix: layout },
+			{ prefix: layout, code: '135792' },
+			{ text: 'Visit https://example.test/ for more information.' },
+			{ prefix: '<a href="https://example.test/">Logo</a>'.repeat(3) },
+			{ label: `<span style="${'padding:0;'.repeat(40)}">Sign in</span>` },
+			{ code: '246801' },
+		];
+		const insert = db.prepare('INSERT INTO email(user_id,account_id,subject,text,content,code) VALUES(1,1,?,?,?,?)');
+		const expected = new Map();
+		for (const [index, { prefix = '', label = 'Sign in', text = '', code = '' }] of templates.entries()) {
+			const url = `https://example.test/magic-link?next=%2Fhome&lang=en#test-only-fragment-${index}%2B%3D`;
+			const html = `<html><body>${prefix}<a href="${url.replace('&', '&amp;')}">${label}</a></body></html>`;
+			const { lastInsertRowid: emailId } = insert.run(subject, text, html, code);
+			db.prepare('INSERT INTO star(user_id,email_id) VALUES(1,?)').run(emailId);
+			expected.set(emailId, { summaryOnly: true, code, actionLink: { kind: 'login', hostname: 'example.test', url } });
+		}
+		const page = { accountId: 1, allReceive: 0, summary: 1, size: templates.length, skipMeta: 1 };
+		const live = { ...page, emailId: 17, forward: 1 };
+		const prepare = vi.spyOn(c.env.db, 'prepare');
+		const latest = await emailService.latest(c, live, 1);
+		// One summary query and at most one batched fallback, even with multiple oversized templates.
+		expect(prepare.mock.calls.length).toBeLessThanOrEqual(2);
+		for (const rows of [
+			latest,
+			(await emailService.list(c, page, 1)).list,
+			(await starService.list(c, page, 1)).list,
+			(await emailService.allList(c, { ...page, type: 'all' })).list,
+			await emailService.allEmailLatest(c, live),
+		]) {
+			expect(rows).toHaveLength(templates.length);
+			for (const row of rows) {
+				expect(row).toMatchObject(expected.get(row.emailId));
+				expect(row).not.toHaveProperty('content');
+				expect(row).not.toHaveProperty('text');
+			}
+		}
+	});
+
 	it('never offers a clipped link or a URL hidden in a non-href attribute', async () => {
 		const long = 'https://example.test/verify?token=' + 'a'.repeat(4500);
 		const insert = db.prepare("INSERT INTO email(user_id,account_id,subject,text,content) VALUES(1,1,'Verify email',?,?)");
@@ -360,6 +403,25 @@ describe('mailbox paging, summary and delivery', () => {
 		const page = await emailService.list(c, { accountId: 1, size: 4, summary: 1 }, 1);
 		expect(page.list).toHaveLength(4);
 		expect(page.list.every(row => row.actionLink === null)).toBe(true);
+	});
+
+	it('keeps the list usable when the optional link lookup fails', async () => {
+		const html = '<body>' + ' '.repeat(4000) + '<a href="https://example.test/verify">Verify email</a></body>';
+		db.prepare("UPDATE email SET subject = 'Verify email', content = ? WHERE email_id = 10").run(html);
+		const prepare = c.env.db.prepare;
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		c.env.db.prepare = sql => {
+			if (/email_id" in \(/i.test(sql)) throw Error('lookup unavailable');
+			return prepare(sql);
+		};
+		try {
+			const rows = await emailService.latest(c, { accountId: 1, allReceive: 0, emailId: 9, summary: 1 }, 1);
+			expect(warn).toHaveBeenCalledOnce();
+			expect(rows).toMatchObject([{ emailId: 10, summaryOnly: true, actionLink: null }]);
+			expect(rows[0]).not.toHaveProperty('content');
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	it('pulls 20 messages in one page; isolates a failure before ACK, retains its parts and requeues exactly once', async () => {

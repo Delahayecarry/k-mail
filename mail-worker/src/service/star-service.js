@@ -6,7 +6,7 @@ import { and, desc, eq, lt, sql, inArray } from 'drizzle-orm';
 import email from '../entity/email';
 import { emailListColumns, emailBriefColumns } from '../lib/email-list-columns';
 import { isDel } from '../const/entity-const';
-import { summaryColumns, summarize } from './mail-summary';
+import { summaryColumns, summarizePage } from './mail-summary';
 import { mailSearch } from './mail-search';
 import { t } from '../i18n/i18n'
 const starService = {
@@ -65,7 +65,7 @@ const starService = {
 			.all();
 
 		if (summary) {
-			summarize(list);
+			await summarizePage(c, list);
 		} else if (full) {
 			await emailService.emailAddAtt(c, list);
 		} else {

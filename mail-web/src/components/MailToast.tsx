@@ -21,7 +21,7 @@ function MailToast({ id, email, lang, onCodeCopied, onOpen }: MailToastProps) {
   const [copied, setCopied] = useState(false)
   const subject = email.subject || getText(lang, 'noSubject')
   const openLabel = lang === 'zh' ? '打开邮件' : 'Open email'
-  const link = email.code ? null : getMailInsight(email).link
+  const { link } = getMailInsight(email)
   const dismissTimer = useRef<number | null>(null)
 
   useEffect(
