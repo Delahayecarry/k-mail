@@ -10,7 +10,10 @@ import {
 } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
-  ArrowUpToLine,
+  ArrowDownWideNarrow,
+  Pin,
+  PinOff,
+  ListFilter,
   Check,
   CheckCheck,
   CheckSquare,
@@ -24,7 +27,6 @@ import {
   Layers,
   LayoutList,
   Link2,
-  MoreHorizontal,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -35,7 +37,6 @@ import {
   Search,
   Send,
   Settings,
-  ShieldCheck,
   Star,
   Trash2,
   X,
@@ -54,6 +55,8 @@ import { getText, type Lang } from '@/lib/i18n'
 import { updateUiPreferences, useUiPreferences } from '@/lib/preferences'
 import { useRealtimeMail } from './workspace/useRealtimeMail'
 import { useMailboxes } from './workspace/useMailboxes'
+import { MailboxList } from './workspace/MailboxList'
+import { splitEmailAddress } from './workspace/mailbox-groups'
 import { WindowedRows } from './workspace/WindowedRows'
 import { getMailInsight } from '@/lib/mail-insight'
 import {
@@ -62,9 +65,6 @@ import {
   formatEmailTime,
   formatRemainingTime,
   fuzzyMatch,
-  getMailboxMonogram,
-  getMailboxSquircleTone,
-  getRemainingProgress,
   isExpired,
   TTL_PRESETS,
 } from '@/lib/utils'
@@ -224,48 +224,6 @@ export interface WorkspaceProps {
   onRefreshConfig: () => Promise<void>
 }
 
-function splitEmailAddress(email: string): { local: string; domain: string } {
-  const atIndex = email.indexOf('@')
-  if (atIndex === -1) return { local: email, domain: '' }
-  return {
-    local: email.slice(0, atIndex),
-    domain: email.slice(atIndex),
-  }
-}
-
-function renderHighlighted(text: string, hits: Set<number> | null, offset: number) {
-  if (!hits || hits.size === 0) return text
-  const out: React.ReactNode[] = []
-  let buffer = ''
-  let marked = false
-  const flush = (key: number) => {
-    if (!buffer) return
-    out.push(
-      marked ? (
-        <mark
-          key={key}
-          className="rounded-[3px] bg-amber-300/65 px-0.5 text-inherit dark:bg-amber-400/30"
-        >
-          {buffer}
-        </mark>
-      ) : (
-        buffer
-      )
-    )
-    buffer = ''
-  }
-  for (let i = 0; i < text.length; i++) {
-    const hit = hits.has(offset + i)
-    if (hit !== marked) {
-      flush(i)
-      marked = hit
-    }
-    buffer += text[i]
-  }
-  flush(text.length)
-  return out
-}
-
 export function Workspace({
   config,
   user,
@@ -412,9 +370,8 @@ export function Workspace({
   }, [uiPrefs.mailboxRailWidth])
 
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const mailboxSearchRef = useRef<HTMLInputElement>(null)
   const [mailboxQuery, setMailboxQuery] = useState('')
-  const [mailboxSearchOpen, setMailboxSearchOpen] = useState(false)
+  const [pinning, setPinning] = useState(false)
   const [mailboxFilter, setMailboxFilter] = useState<MailboxKindFilter>('all')
   // 邮箱批量管理：多选后批量删除
   const [mailboxSelecting, setMailboxSelecting] = useState(false)
@@ -476,9 +433,6 @@ export function Workspace({
     return emails.filter((e) => e.unread === 0).length
   }, [emails, emailUnreadTotal, inboxLike])
   const codeEmailCount = quickFilter === 'code' && emailTotal !== null ? emailTotal : emails.filter(e => e.code).length
-
-  const mailboxSearchVisible =
-    mailboxSearchOpen || accounts.length + remaining.all >= 4 || mailboxQuery !== ''
 
   const mailboxCounts = useMemo(() => {
     let temp = 0
@@ -1167,14 +1121,28 @@ export function Workspace({
     }
   }
 
-  const handlePinAccount = async (acc: AccountItem) => {
+  const handlePinAccount = async (acc?: AccountItem) => {
+    if (pinning) return
+    const unpin = acc && acc.sort > 0
+    setPinning(true)
     try {
-      await api.setAccountTop(acc.accountId)
+      if (acc) {
+        await api.setAccountTop(acc.accountId, !unpin)
+      } else {
+        const ids = filteredAccounts
+          .filter(({ acc }) => !isPrimaryAccount(acc) && selectedAccountIds.has(acc.accountId))
+          .map(({ acc }) => acc.accountId)
+        if (!ids.length) return
+        await api.setAccountsTop(ids)
+        setMailboxSelecting(false)
+      }
       publish({ type: 'accounts' })
       await loadAccounts()
-      toast.success(t('pinnedSuccess'))
+      toast.success(t(unpin ? 'unpinnedSuccess' : 'pinnedSuccess'))
     } catch (err: any) {
       toast.error(err?.message || 'Failed')
+    } finally {
+      setPinning(false)
     }
   }
 
@@ -1661,9 +1629,12 @@ export function Workspace({
   /* 可复用的多邮箱列表块 (同时服务于左侧邮箱轨 & 移动端抽屉)               */
   /* ====================================================================== */
   const renderMailboxListSection = (standaloneScroll = false) => {
-    const showFilterPills =
-      mailboxFilter !== 'all' || (mailboxCounts.temp > 0 && mailboxCounts.perm > 0)
-    const filterScope = standaloneScroll ? 'rail' : 'drawer'
+    const filters = [
+      { id: 'all', label: t('mailboxFilterAll'), count: mailboxCounts.all },
+      { id: 'temp', label: t('mailboxFilterTemp'), count: mailboxCounts.temp },
+      { id: 'perm', label: t('mailboxFilterPerm'), count: mailboxCounts.perm },
+    ] as const
+    const filtered = Boolean(mailboxQuery.trim()) || mailboxFilter !== 'all'
     const canManageMailboxes = canDeleteAccount && mailboxCounts.all > 1
     const selecting = canManageMailboxes && mailboxSelecting
     const expiredIds = filteredAccounts.map(({ acc }) => acc)
@@ -1681,170 +1652,83 @@ export function Workspace({
     }
 
     return (
-      <div className={cn('flex flex-col', standaloneScroll && 'min-h-0 flex-1')}>
-        {/* 1. 顶部标题与快捷新建操作簇 */}
-        <div
-          className={cn(
-            'flex shrink-0 items-center justify-between gap-2',
-            standaloneScroll ? 'px-3 pb-2 pt-3' : 'px-3 pb-2 pt-1.5'
-          )}
-        >
+      <div lang={lang} className={cn('mailbox-rail flex flex-col', standaloneScroll && 'min-h-0 flex-1')} data-layout={uiPrefs.mailboxLayout}>
+        <div className="mailbox-head">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[12.5px] font-semibold tracking-tight text-fg">
-              {t('mailboxes')}
-            </span>
-            <span className="inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-full border border-black/[0.05] bg-white/65 px-1.5 font-mono text-[10.5px] font-semibold tabular-nums text-fg-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.8)] dark:border-white/[0.08] dark:bg-white/[0.08] dark:shadow-none">
-              {mailboxQuery.trim() || mailboxFilter !== 'all'
-                ? `${filteredAccounts.length}/${mailboxCounts.all}`
-                : mailboxCounts.all}
+            <span className="truncate text-[14px] font-semibold tracking-tight text-fg">{t('mailboxes')}</span>
+            <span className="mailbox-count" title={String(mailboxCounts.all)}>
+              {filtered ? filteredAccounts.length + (directory.more ? '+' : '') : mailboxCounts.all}
             </span>
           </div>
-
           <div className="flex shrink-0 items-center gap-1">
             {canManageMailboxes && (
-              <button
-                type="button"
+              <button type="button" className="mailbox-icon" aria-pressed={selecting}
                 onClick={() => (selecting ? exitSelecting() : setMailboxSelecting(true))}
                 title={selecting ? t('mailboxManageDone') : t('mailboxManage')}
-                aria-pressed={selecting}
-                className={cn(
-                  'inline-flex h-6.5 w-6.5 items-center justify-center rounded-lg border transition-all cursor-pointer',
-                  selecting
-                    ? 'border-accent/35 bg-accent-soft text-accent'
-                    : 'border-transparent text-fg-3 hover:border-line hover:bg-surface/70 hover:text-fg'
-                )}
-              >
-                <CheckSquare className="h-3.5 w-3.5" />
+                aria-label={selecting ? t('mailboxManageDone') : t('mailboxManage')}>
+                <CheckSquare size={16} />
               </button>
             )}
-            {mailboxCounts.all > 1 && mailboxCounts.all < 4 && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (mailboxSearchVisible && !mailboxQuery) {
-                    setMailboxSearchOpen(false)
-                  } else {
-                    setMailboxSearchOpen(true)
-                    window.requestAnimationFrame(() => mailboxSearchRef.current?.focus())
-                  }
-                }}
-                title={t('searchMailbox')}
-                className={cn(
-                  'inline-flex h-6.5 w-6.5 items-center justify-center rounded-lg border transition-all cursor-pointer',
-                  mailboxSearchVisible
-                    ? 'border-accent/35 bg-accent-soft text-accent'
-                    : 'border-transparent text-fg-3 hover:border-line hover:bg-surface/70 hover:text-fg'
-                )}
-              >
-                <Search className="h-3.5 w-3.5" />
-              </button>
-            )}
-            {canAddAccount && (
-              <>
-                <button
-                  type="button"
-                  disabled={generatingRandom}
-                  onClick={() => handleQuickRandom(1440)}
-                  title={t('randomMailbox')}
-                  className="group inline-flex h-6.5 items-center gap-1 rounded-lg border border-accent/25 bg-accent-soft px-2 text-[11px] font-semibold text-accent-ink shadow-2xs transition-all hover:border-accent/55 hover:bg-accent hover:text-white active:scale-[0.97] cursor-pointer disabled:opacity-50"
-                >
-                  <DiceIcon className="h-3.5 w-3.5" rolling={generatingRandom} />
+            {canAddAccount && !selecting && (
+              <div className="mailbox-create">
+                <button type="button" className="group" disabled={generatingRandom}
+                  onClick={() => handleQuickRandom(1440)} title={t('randomMailbox')} aria-label={t('randomMailbox')}>
+                  <DiceIcon className="size-4" rolling={generatingRandom} />
                   <span>{t('randomMailbox')}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCreateOpen(true)
-                    setMobileMenuOpen(false)
-                  }}
-                  title={t('customMailbox')}
-                  className="inline-flex h-6.5 w-6.5 items-center justify-center rounded-lg border border-black/[0.07] bg-white/70 text-fg-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] transition-all hover:border-accent/35 hover:bg-white hover:text-fg active:scale-[0.95] dark:border-white/[0.09] dark:bg-white/[0.07] dark:shadow-none dark:hover:bg-white/[0.13] cursor-pointer"
-                >
-                  <Plus className="h-3.5 w-3.5" />
+                <button type="button" onClick={() => { setCreateOpen(true); setMobileMenuOpen(false) }}
+                  title={t('customMailbox')} aria-label={t('customMailbox')}>
+                  <Plus size={16} />
                 </button>
-              </>
+              </div>
             )}
           </div>
         </div>
 
-        {/* 2. 液态磨砂搜索框 */}
-        {mailboxSearchVisible && (
-          <div className="relative mx-2.5 mb-2 shrink-0">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-3" />
-            <input
-              ref={mailboxSearchRef}
-              value={mailboxQuery}
-              onChange={(e) => setMailboxQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+        {(mailboxCounts.all > 1 || filtered) && (
+          <div className="mailbox-search">
+            <Search className="shrink-0" size={15} />
+            <input value={mailboxQuery} onChange={e => setMailboxQuery(e.target.value)}
+              aria-label={t('searchMailbox')} placeholder={t('searchMailbox')}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Enter' && !selecting) {
                   const first = filteredAccounts[0]
                   if (first) selectAccount(first.acc.accountId)
                 } else if (e.key === 'Escape') {
                   if (mailboxQuery) setMailboxQuery('')
-                  else {
-                    setMailboxSearchOpen(false)
-                    e.currentTarget.blur()
-                  }
+                  else e.currentTarget.blur()
                 }
               }}
-              placeholder={t('searchMailbox')}
-              className="mailbox-search-pill"
             />
             {mailboxQuery && (
-              <button
-                type="button"
-                onClick={() => {
+              <button type="button" aria-label={t('clearMailboxSearch')} className="mailbox-icon"
+                onClick={e => {
                   setMailboxQuery('')
-                  mailboxSearchRef.current?.focus()
-                }}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-fg-3 transition-colors hover:bg-surface-3 hover:text-fg cursor-pointer"
-              >
-                <X className="h-3 w-3" />
+                  e.currentTarget.parentElement?.querySelector('input')?.focus()
+                }}>
+                <X size={14} />
               </button>
             )}
-          </div>
-        )}
-
-        {/* 3. 全部 / 临时 / 永久 微胶囊筛选器 */}
-        {showFilterPills && (
-          <div className="mx-2.5 mb-2 grid shrink-0 grid-cols-3 gap-0.5 rounded-[10px] border border-black/[0.05] bg-black/[0.035] p-0.5 dark:border-white/[0.06] dark:bg-white/[0.04]">
-            {(
-              [
-                { id: 'all' as MailboxKindFilter, label: t('mailboxFilterAll'), count: mailboxCounts.all },
-                { id: 'temp' as MailboxKindFilter, label: t('mailboxFilterTemp'), count: mailboxCounts.temp },
-                { id: 'perm' as MailboxKindFilter, label: t('mailboxFilterPerm'), count: mailboxCounts.perm },
-              ] as const
-            ).map((f) => {
-              const active = mailboxFilter === f.id
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setMailboxFilter(f.id)}
-                  className={cn(
-                    'relative z-10 inline-flex h-[23px] items-center justify-center gap-1 rounded-[8px] px-1.5 text-[11px] transition-colors cursor-pointer select-none',
-                    active ? 'font-semibold text-fg' : 'font-medium text-fg-3 hover:text-fg-2'
-                  )}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId={`mb-filter-pill-${filterScope}`}
-                      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                      className="absolute inset-0 -z-10 rounded-[8px] bg-white/95 shadow-[0_1px_2px_rgba(15,23,42,0.08),inset_0_1px_0_#fff] dark:bg-white/[0.13] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_1px_3px_rgba(0,0,0,0.35)]"
-                    />
-                  )}
-                  <span className="truncate">{f.label}</span>
-                  <span
-                    className={cn(
-                      'font-mono text-[10px] tabular-nums',
-                      active ? 'text-accent' : 'opacity-65'
-                    )}
-                  >
-                    {f.count}
-                  </span>
+            <Dropdown>
+              <DropdownTrigger asChild>
+                <button type="button" title={t('mailboxFilter')} aria-label={t('mailboxFilter')}
+                  data-filtered={mailboxFilter !== 'all'} className="mailbox-icon mailbox-filter">
+                  <ListFilter size={16} />
+                  {mailboxFilter !== 'all' && <span>{mailboxFilter === 'perm' ? t('mailboxFilterPerm') : t('mailboxFilterTemp')}</span>}
                 </button>
-              )
-            })}
+              </DropdownTrigger>
+              <DropdownContent>
+                <DropdownLabel>{t('mailboxFilter')}</DropdownLabel>
+                {filters.map(f => (
+                  <DropdownItem key={f.id} onSelect={() => setMailboxFilter(f.id)}>
+                    <Check size={14} className={mailboxFilter === f.id ? 'text-accent' : 'invisible'} />
+                    <span>{f.label}</span>
+                    <span className="ml-auto text-xs tabular-nums text-fg-3">{f.count}</span>
+                  </DropdownItem>
+                ))}
+              </DropdownContent>
+            </Dropdown>
           </div>
         )}
 
@@ -1885,6 +1769,11 @@ export function Workspace({
               >
                 {directory.selectAll ? t('cancel') : allSelected && !directory.more ? t('mailboxSelectNone') : t('mailboxSelectAll')}
               </button>
+              <button type="button" disabled={!selectedCount || directory.selectAll || pinning}
+                onClick={() => void handlePinAccount()}
+                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[11px] font-medium text-fg-2 hover:bg-surface-2 disabled:opacity-40">
+                <Pin size={12} />{t('pinnedMailboxes')}
+              </button>
               {expiredIds.length > 0 && (
                 <button
                   type="button"
@@ -1898,7 +1787,7 @@ export function Workspace({
               )}
               <button
                 type="button"
-                disabled={selectedCount === 0 || directory.selectAll}
+                disabled={selectedCount === 0 || directory.selectAll || pinning}
                 onClick={() => handleBatchDeleteAccounts(selectedAccountIds)}
                 className="ml-auto inline-flex h-6 items-center gap-1 rounded-md bg-red-500/10 px-2 text-[11px] font-semibold text-red-600 transition-colors hover:bg-red-500/18 disabled:opacity-40 dark:text-red-400 cursor-pointer"
               >
@@ -1929,369 +1818,68 @@ export function Workspace({
           </div>
         )}
 
-        {/* 4. 邮箱卡片滚动列表（带纵向边缘渐隐遮罩） */}
-        <div
-          className={cn(
-            'space-y-1 px-2',
-            standaloneScroll
-              ? 'mailbox-scroll-fade min-h-0 flex-1 overflow-y-auto pb-3 pt-0.5'
-              : 'pb-4'
-          )}
-        >
-          {/* 移动端抽屉顶部的导航里已有“全部收件”，这里只在独立邮箱轨道中再放一个入口 */}
-          {standaloneScroll && mailboxCounts.all > 1 && !mailboxQuery.trim() && !selecting && (
-            <div
-              data-active={view === 'mail' && tab === 'all'}
-              onClick={() => selectTab('all')}
-              title={t('allMailDesc')}
-              className="mailbox-card group cursor-pointer overflow-hidden px-2.5 py-2"
-            >
-              <span
-                aria-hidden
-                className={cn(
-                  'pointer-events-none absolute bottom-2.5 left-0 top-2.5 w-[3px] rounded-r-full transition-all duration-200',
-                  view === 'mail' && tab === 'all'
-                    ? 'bg-accent opacity-100 shadow-[0_0_8px_var(--c-accent)]'
-                    : 'bg-fg-3/35 opacity-0 group-hover:opacity-55'
-                )}
-              />
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br from-violet-500 to-indigo-500 text-white shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.45),0_2px_6px_-1px_rgba(124,58,237,0.4)] transition-transform duration-150 group-hover:scale-[1.03]">
-                  <LayoutList className="h-3.5 w-3.5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex h-[20px] items-center justify-between gap-1.5">
-                    <span
-                      className={cn(
-                        'truncate text-[12.5px] leading-4.5 tracking-[-0.01em]',
-                        view === 'mail' && tab === 'all'
-                          ? 'font-semibold text-fg'
-                          : 'font-medium text-fg/90 group-hover:text-fg'
-                      )}
-                    >
-                      {t('allMail')}
-                    </span>
-                    <span className="shrink-0 rounded-md bg-accent/12 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-3.5 tabular-nums text-accent-ink">
-                      {mailboxCounts.all}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 truncate text-[11px] leading-4 text-fg-3">
-                    {mailboxCounts.all} {t('mailboxUnit')} · {t('newestFirst')}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {filteredAccounts.length === 0 && !directory.more && (
-            <div className="px-3 py-7 text-center text-xs text-fg-3">
-              {t('noMailboxMatch')}
-            </div>
-          )}
-
-          <WindowedRows items={filteredAccounts} estimate={58} gap="space-y-1">{({ acc, hits }, idx) => {
-            const isCurrent =
-              view === 'mail' && tab !== 'all' && acc.accountId === activeAccount.accountId
-            const isPrimary = isPrimaryAccount(acc)
-            const isUnified = Boolean(acc.allReceive)
-            const rem = acc.expireTime ? formatRemainingTime(acc.expireTime, lang) : ''
-            const exp = isExpired(acc.expireTime)
-            const ttlProg = getRemainingProgress(acc.expireTime, acc.createTime)
-            const isCopied = copiedAccountId === acc.accountId
-            const parts = splitEmailAddress(acc.email)
-            const isChecked = selecting && selectedAccountIds.has(acc.accountId)
-            void tick
-
-            return (
-              <div
-                key={acc.accountId}
-                data-active={!selecting && isCurrent}
-                role={selecting ? 'checkbox' : undefined}
-                aria-checked={selecting ? isChecked : undefined}
-                aria-disabled={selecting && isPrimary ? true : undefined}
-                title={selecting && isPrimary ? t('mailboxPrimaryLocked') : undefined}
-                onClick={() => {
-                  if (!selecting) selectAccount(acc.accountId)
-                  else if (!isPrimary) toggleAccountSelected(acc.accountId)
-                }}
-                className={cn(
-                  'mailbox-card group overflow-hidden px-2.5 py-2',
-                  selecting && isPrimary ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'
-                )}
-                data-checked={isChecked || undefined}
-              >
-                {/* 贴边流光选中指示条 */}
-                <span
-                  aria-hidden
-                  className={cn(
-                    'pointer-events-none absolute bottom-2.5 left-0 top-2.5 w-[3px] rounded-r-full transition-all duration-200',
-                    isCurrent && !selecting
-                      ? 'bg-accent opacity-100 shadow-[0_0_8px_var(--c-accent)]'
-                      : 'bg-fg-3/35 opacity-0 group-hover:opacity-55'
-                  )}
-                />
-
-                <div className="flex items-center gap-2.5">
-                  {/* 双字母 / 语义图标精致圆角徽章 */}
-                  <div className="relative shrink-0">
-                    {selecting && !isPrimary ? (
-                      <div
-                        aria-hidden
-                        className={cn(
-                          'flex h-8 w-8 items-center justify-center rounded-[10px] border transition-colors',
-                          isChecked
-                            ? 'border-accent bg-accent text-white'
-                            : 'border-line-strong bg-surface-2/60 text-transparent group-hover:border-accent/50'
-                        )}
-                      >
-                        <Check className="h-4 w-4" strokeWidth={2.6} />
-                      </div>
-                    ) : (
-                      <div
-                        className={cn(
-                          'flex h-8 w-8 items-center justify-center rounded-[10px] text-[10.5px] font-bold tracking-tight transition-transform duration-150 group-hover:scale-[1.03]',
-                          isUnified
-                            ? 'bg-gradient-to-br from-indigo-500 to-cyan-500 text-white shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.45),0_2px_6px_-1px_rgba(99,102,241,0.4)]'
-                            : isPrimary
-                              ? 'bg-gradient-to-br from-indigo-500/22 via-violet-500/16 to-blue-500/22 text-indigo-700 ring-1 ring-indigo-500/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] dark:from-indigo-400/25 dark:to-violet-500/28 dark:text-indigo-200 dark:ring-indigo-400/30 dark:shadow-none'
-                              : cn(
-                                  getMailboxSquircleTone(acc.email),
-                                  'shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                                )
-                        )}
-                      >
-                        {isUnified ? (
-                          <Layers className="h-3.5 w-3.5" />
-                        ) : isPrimary ? (
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                        ) : (
-                          getMailboxMonogram(parts.local)
-                        )}
-                      </div>
-                    )}
-                    {isCurrent && !selecting && (
-                      <span
-                        aria-hidden
-                        className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-slate-900"
-                      />
-                    )}
-                  </div>
-
-                  {/* 双行无遮挡信息区 */}
-                  <div className="min-w-0 flex-1">
-                    {/* 第一行：前缀 + 角色标签 | 右侧有效期胶囊（悬停平滑切换为操作组，绝不遮挡文字） */}
-                    <div className="flex h-[20px] items-center justify-between gap-1.5">
-                      <div className="flex min-w-0 flex-1 items-center gap-1">
-                        <span
-                          className={cn(
-                            'truncate text-[12.5px] leading-4.5 tracking-[-0.01em]',
-                            isCurrent
-                              ? 'font-semibold text-fg'
-                              : 'font-medium text-fg/90 group-hover:text-fg'
-                          )}
-                        >
-                          {renderHighlighted(parts.local, hits, 0)}
-                        </span>
-                        {isUnified ? (
-                          <span className="shrink-0 rounded bg-accent/14 px-1 py-px text-[9.5px] font-semibold leading-3.5 text-accent">
-                            {t('allReceiveBadge')}
-                          </span>
-                        ) : isPrimary ? (
-                          <span className="shrink-0 rounded bg-indigo-500/12 px-1 py-px text-[9.5px] font-semibold leading-3.5 text-indigo-600 dark:text-indigo-300">
-                            {t('primaryBadge')}
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {/* 常态显示 TTL / 永久徽章 */}
-                      <div
-                        className={cn(
-                          'shrink-0 items-center',
-                          selecting
-                            ? 'inline-flex'
-                            : isCopied
-                              ? 'hidden'
-                              : 'inline-flex group-hover:hidden group-focus-within:hidden group-has-[[data-state=open]]:hidden'
-                        )}
-                      >
-                        {rem ? (
-                          <span
-                            className={cn(
-                              'rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium leading-3.5 tabular-nums',
-                              exp || ttlProg?.tone === 'urgent'
-                                ? 'bg-red-500/12 text-red-600 dark:text-red-400'
-                                : ttlProg?.tone === 'warning'
-                                  ? 'bg-amber-500/14 text-amber-700 dark:text-amber-300'
-                                  : 'bg-emerald-500/11 text-emerald-700 dark:text-emerald-400'
-                            )}
-                          >
-                            {rem}
-                          </span>
-                        ) : (
-                          <span
-                            title={t('permanent')}
-                            className="inline-flex items-center rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-emerald-600 dark:text-emerald-400"
-                          >
-                            <InfinityIcon className="h-3 w-3" />
-                          </span>
-                        )}
-                      </div>
-
-                      {/* 悬停 / 菜单激活 / 刚复制时原地切换为快捷按钮组 */}
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className={cn(
-                          'shrink-0 items-center gap-0.5',
-                          selecting
-                            ? 'hidden'
-                            : isCopied
-                              ? 'inline-flex'
-                              : 'hidden group-hover:inline-flex group-focus-within:inline-flex group-has-[[data-state=open]]:inline-flex'
-                        )}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleCopyAddress(acc.email, acc.accountId)}
-                          title={t('copyAddress')}
-                          className={cn(
-                            'inline-flex h-5.5 w-5.5 items-center justify-center rounded-md transition-colors cursor-pointer',
-                            isCopied
-                              ? 'bg-emerald-500/15 text-emerald-500'
-                              : 'text-fg-3 hover:bg-black/[0.06] hover:text-fg dark:hover:bg-white/[0.1]'
-                          )}
-                        >
-                          {isCopied ? (
-                            <Check className="h-3 w-3" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                        </button>
-
-                        <Dropdown>
-                          <DropdownTrigger asChild>
-                            <button
-                              type="button"
-                              className="inline-flex h-5.5 w-5.5 items-center justify-center rounded-md text-fg-3 transition-colors hover:bg-black/[0.06] hover:text-fg data-[state=open]:bg-black/[0.07] data-[state=open]:text-fg dark:hover:bg-white/[0.1] dark:data-[state=open]:bg-white/[0.12] cursor-pointer"
-                            >
-                              <MoreHorizontal className="h-3.5 w-3.5" />
-                            </button>
-                          </DropdownTrigger>
-                          <DropdownContent align="start">
-                            <DropdownItem
-                              onSelect={() => handleCopyAddress(acc.email, acc.accountId)}
-                            >
-                              <Copy className="h-4 w-4 text-fg-3" />
-                              <span>{t('copyAddress')}</span>
-                            </DropdownItem>
-
-                            {canShareAccount && (
-                              <DropdownItem
-                                onSelect={() => {
-                                  setShareAccount(acc)
-                                  setShareOpen(true)
-                                }}
-                              >
-                                <Link2 className="h-4 w-4 text-fg-3" />
-                                <span>{t('shareInbox')}</span>
-                              </DropdownItem>
-                            )}
-
-                            <DropdownItem onSelect={() => handleToggleAllReceive(acc)}>
-                              <Layers
-                                className={cn(
-                                  'h-4 w-4',
-                                  isUnified ? 'text-accent' : 'text-fg-3'
-                                )}
-                              />
-                              <span>
-                                {isUnified ? t('cancelAllReceive') : t('toggleAllReceive')}
-                              </span>
-                            </DropdownItem>
-
-                            {!isPrimary && idx > 0 && (
-                              <DropdownItem onSelect={() => handlePinAccount(acc)}>
-                                <ArrowUpToLine className="h-4 w-4 text-fg-3" />
-                                <span>{t('pinToTop')}</span>
-                              </DropdownItem>
-                            )}
-
-                            {(!isPrimary || Boolean(acc.expireTime)) && (
-                              <DropdownSub>
-                                <DropdownSubTrigger>
-                                  <Clock className="h-4 w-4 text-fg-3" />
-                                  <span>{t('extend')}</span>
-                                </DropdownSubTrigger>
-                                <DropdownSubContent>
-                                  {renderExtendItems(acc.accountId, isPrimary)}
-                                </DropdownSubContent>
-                              </DropdownSub>
-                            )}
-
-                            {canDeleteAccount && !isPrimary && (
-                              <>
-                                <DropdownSeparator />
-                                <DropdownItem danger onSelect={() => handleDeleteAccount(acc)}>
-                                  <Trash2 className="h-4 w-4" />
-                                  <span>{t('delete')}</span>
-                                </DropdownItem>
-                              </>
-                            )}
-                          </DropdownContent>
-                        </Dropdown>
-                      </div>
-                    </div>
-
-                    {/* 第二行：域名 + 悬停时补充展示倒计时（保证悬停操作时也不丢失有效期信息） */}
-                    <div className="mt-0.5 flex items-center justify-between gap-1.5 font-mono text-[11px] leading-4 text-fg-3">
-                      <span className="truncate">
-                        {renderHighlighted(parts.domain, hits, parts.local.length)}
-                      </span>
-                      {rem && (
-                        <span
-                          className={cn(
-                            'hidden shrink-0 text-[10px] tabular-nums',
-                            !selecting && 'group-hover:inline group-has-[[data-state=open]]:inline',
-                            exp ? 'text-red-500' : 'text-fg-3/85'
-                          )}
-                        >
-                          {rem}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* ModelProbe 同款底部 2px 实时有效期进度条 */}
-                {ttlProg && (
-                  <div
-                    aria-hidden
-                    className="mt-1.5 h-[2px] w-full overflow-hidden rounded-full bg-black/[0.055] dark:bg-white/[0.08]"
-                  >
-                    <div
-                      style={{ width: `${ttlProg.percent}%` }}
-                      className={cn(
-                        'h-full rounded-full transition-[width] duration-300',
-                        ttlProg.tone === 'expired' || ttlProg.tone === 'urgent'
-                          ? 'bg-red-500'
-                          : ttlProg.tone === 'warning'
-                            ? 'bg-amber-500'
-                            : 'bg-emerald-500/85'
-                      )}
-                    />
-                  </div>
-                )}
-              </div>
-            )
-          }}</WindowedRows>
-          {directory.failed ? (
-            <button className="rc-pill-btn px-3 py-2 text-xs" onClick={() => void directory.retry()}>
-              {lang === 'zh' ? '邮箱加载失败，重试' : 'Retry loading mailboxes'}
+        {/* 移动端抽屉已有“全部收件”导航。 */}
+        {standaloneScroll && mailboxCounts.all > 1 && !mailboxQuery.trim() && !selecting && (
+          <div className="mx-2.5 shrink-0 border-b border-line pb-1.5">
+            <button type="button" className="mailbox-all" onClick={() => selectTab('all')}
+              aria-pressed={view === 'mail' && tab === 'all'} title={t('allMailDesc')}>
+              <Inbox size={17} className="shrink-0 text-accent-ink" />
+              <span className="truncate">{t('allMail')}</span>
+              <span className="ml-auto truncate text-[11px] font-normal text-fg-3">{t('newestFirst')}</span>
+              <ArrowDownWideNarrow size={14} className="shrink-0 text-fg-3" />
             </button>
-          ) : directory.more && (
-            <MailListFooter lang={lang} shown={filteredAccounts.length} total={mailboxQuery.trim() ? null : mailboxCounts[mailboxFilter]}
-              hasMore loading={directory.busy} onLoadMore={() => void loadAccounts(true)} />
+          </div>
+        )}
+        <MailboxList
+          key={uiPrefs.mailboxLayout}
+          lang={lang} layout={uiPrefs.mailboxLayout} standalone={standaloneScroll}
+          items={filteredAccounts} total={mailboxCounts[mailboxFilter]} directory={directory}
+          query={mailboxQuery} filter={mailboxFilter}
+          activeId={view === 'mail' && tab !== 'all' ? activeAccount.accountId : null}
+          copiedId={copiedAccountId} selection={selecting ? selectedAccountIds : null}
+          isPrimary={isPrimaryAccount}
+          onSelect={selecting ? toggleAccountSelected : selectAccount}
+          onCopy={handleCopyAddress}
+          menu={(acc, primary) => (
+            <>
+              <DropdownLabel><span className="block max-w-52 break-all">{acc.email}</span></DropdownLabel>
+              <DropdownItem onSelect={() => handleCopyAddress(acc.email, acc.accountId)}>
+                <Copy className="size-4 text-fg-3" />{t('copyAddress')}
+              </DropdownItem>
+              {canShareAccount && (
+                <DropdownItem onSelect={() => { setShareAccount(acc); setShareOpen(true) }}>
+                  <Link2 className="size-4 text-fg-3" />{t('shareInbox')}
+                </DropdownItem>
+              )}
+              <DropdownItem onSelect={() => handleToggleAllReceive(acc)}>
+                <Layers className={cn('size-4', acc.allReceive ? 'text-accent' : 'text-fg-3')} />
+                {acc.allReceive ? t('cancelAllReceive') : t('toggleAllReceive')}
+              </DropdownItem>
+              {!primary && (
+                <DropdownItem onSelect={() => handlePinAccount(acc)}>
+                  {acc.sort > 0 ? <PinOff className="size-4 text-fg-3" /> : <Pin className="size-4 text-fg-3" />}
+                  {acc.sort > 0 ? t('unpinMailbox') : t('pinToTop')}
+                </DropdownItem>
+              )}
+              {(!primary || Boolean(acc.expireTime)) && (
+                <DropdownSub>
+                  <DropdownSubTrigger>
+                    <Clock className="size-4 text-fg-3" />{t('extend')}
+                  </DropdownSubTrigger>
+                  <DropdownSubContent>{renderExtendItems(acc.accountId, primary)}</DropdownSubContent>
+                </DropdownSub>
+              )}
+              {canDeleteAccount && !primary && (
+                <>
+                  <DropdownSeparator />
+                  <DropdownItem danger onSelect={() => handleDeleteAccount(acc)}>
+                    <Trash2 className="size-4" />{t('delete')}
+                  </DropdownItem>
+                </>
+              )}
+            </>
           )}
-        </div>
+        />
       </div>
     )
   }

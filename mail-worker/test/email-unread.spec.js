@@ -4,6 +4,7 @@ import emailService from '../src/service/email-service';
 import { dbInit } from '../src/init/init';
 import { recoverReceived, saveReceived } from '../src/service/receive-service';
 import accountService from '../src/service/account-service';
+import userService from '../src/service/user-service';
 import starService from '../src/service/star-service';
 import attService from '../src/service/att-service';
 import settingService from '../src/service/setting-service';
@@ -184,6 +185,48 @@ describe('mailbox paging, summary and delivery', () => {
 		expect(await accountService.list(c, { ...params, accountId: 4, lastSort: 0 }, 1))
 			.toMatchObject({ list: [{ accountId: 5 }], more: false });
 		expect((await accountService.list(c, { paged: 1, focus: 6, lookup: '1' }, 1)).list).toEqual([]);
+	});
+
+	it('keeps legacy pin requests and unpins only the selected secondary mailbox', async () => {
+		vi.spyOn(userService, 'selectById').mockResolvedValue({ userId: 1, email: 'A@test.com' });
+		db.exec("INSERT INTO account (email, user_id) VALUES ('another@test.com', 1)");
+		const order = async () => (await accountService.list(c, { paged: 1 }, 1)).list.map(a => [a.accountId, a.sort]);
+		await accountService.setAsTop(c, { accountId: 2 }, 1);
+		await accountService.setAsTop(c, { accountId: 4, pinned: true }, 1);
+		expect(await order()).toEqual([[1, 3], [4, 2], [2, 1]]);
+		await accountService.setAsTop(c, { accountId: 4, pinned: false }, 1);
+		expect(await order()).toEqual([[1, 3], [2, 1], [4, 0]]);
+	});
+
+	it('does not unpin the primary address, deleted mailboxes, or another user’s mailboxes', async () => {
+		vi.spyOn(userService, 'selectById').mockResolvedValue({ userId: 1, email: 'A@test.com' });
+		db.exec("INSERT INTO account (email, user_id) VALUES ('foreign@test.com', 2); UPDATE account SET sort = 9");
+		for (const accountId of [1, 3, 4]) await accountService.setAsTop(c, { accountId, pinned: false }, 1);
+		expect(db.prepare('SELECT COUNT(*) AS n FROM account WHERE sort <> 9').get().n).toBe(0);
+	});
+
+	it('pins more than 100 secondary mailboxes together and pages ties by id', async () => {
+		vi.spyOn(userService, 'selectById').mockResolvedValue({ userId: 1, email: 'A@test.com' });
+		db.exec("INSERT INTO account (email, user_id) VALUES ('foreign@test.com', 2)");
+		const insert = db.prepare('INSERT INTO account (email, user_id) VALUES (?, 1)');
+		const ids = Array.from({ length: 115 }, (_, i) => insert.run(`item${i}@test.com`).lastInsertRowid);
+		await accountService.setAsTop(c, { accountId: 2 }, 1);
+		await accountService.setAsTop(c, { accountIds: [1, 3, 4, ids[0], ...ids.toReversed()] }, 1);
+		const first = await accountService.list(c, { paged: 1, size: 60 }, 1);
+		const cursor = first.list.at(-1);
+		const second = await accountService.list(c, { paged: 1, size: 60, accountId: cursor.accountId, lastSort: cursor.sort }, 1);
+		expect([...first.list, ...second.list].map(a => [a.accountId, a.sort]))
+			.toEqual([[1, 3], ...ids.map(id => [id, 2]), [2, 1]]);
+		expect(db.prepare('SELECT sort FROM account WHERE account_id IN (3, 4)').all()).toEqual([{ sort: 0 }, { sort: 0 }]);
+	});
+
+	it('does not change ordering for empty, malformed or ineligible pin targets', async () => {
+		vi.spyOn(userService, 'selectById').mockResolvedValue({ userId: 1, email: 'A@test.com' });
+		db.exec("INSERT INTO account (email, user_id) VALUES ('foreign@test.com', 2)");
+		for (const accountIds of [null, '2', [], [true, -2, 0, 2.5, '2', null, {}, [2]], [1, 3, 4, 999]]) {
+			await accountService.setAsTop(c, { accountIds }, 1);
+		}
+		expect(db.prepare('SELECT COUNT(*) AS n FROM account WHERE sort <> 0').get().n).toBe(0);
 	});
 
 	it('returns admin summaries without content and walks all forward pages even with a deleted recipient', async () => {

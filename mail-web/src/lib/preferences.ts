@@ -80,6 +80,7 @@ export type ThemeAccentId =
 export type ResolvedAccent = Exclude<AccentColorPref, 'theme'> | ThemeAccentId
 
 export type GlassIntensityPref = 'airy' | 'balanced' | 'deep'
+export type MailboxLayoutPref = 'pinned' | 'domain'
 export type UiDensityPref = 'comfortable' | 'compact'
 export type FontScalePref = 'small' | 'default' | 'large'
 export type ReaderThemePref = 'auto' | 'lightPaper'
@@ -695,6 +696,7 @@ export interface UiPreferences {
   mailSplitWidth: number
   mailboxRailOpen: boolean
   mailboxRailWidth: number
+  mailboxLayout: MailboxLayoutPref
   uiDensity: UiDensityPref
   fontScale: FontScalePref
   readerTheme: ReaderThemePref
@@ -711,6 +713,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   mailSplitWidth: 348,
   mailboxRailOpen: true,
   mailboxRailWidth: 248,
+  mailboxLayout: 'pinned',
   uiDensity: 'comfortable',
   fontScale: 'default',
   readerTheme: 'auto',
@@ -728,6 +731,7 @@ const VALID_LIGHT_THEMES = new Set(
 )
 const VALID_ACCENTS = new Set<AccentColorPref>(ACCENT_SWATCHES.map((s) => s.id))
 const VALID_INTENSITIES = new Set<GlassIntensityPref>(['airy', 'balanced', 'deep'])
+const VALID_MAILBOX_LAYOUTS = new Set<MailboxLayoutPref>(['pinned', 'domain'])
 const VALID_DENSITIES = new Set<UiDensityPref>(['comfortable', 'compact'])
 const VALID_FONT_SCALES = new Set<FontScalePref>(['small', 'default', 'large'])
 const VALID_READER_THEMES = new Set<ReaderThemePref>(['auto', 'lightPaper'])
@@ -769,6 +773,9 @@ function normalizePreferences(raw: unknown): UiPreferences {
         ? obj.mailboxRailOpen
         : DEFAULT_UI_PREFERENCES.mailboxRailOpen,
     mailboxRailWidth: railWidth,
+    mailboxLayout: VALID_MAILBOX_LAYOUTS.has(obj.mailboxLayout as MailboxLayoutPref)
+      ? (obj.mailboxLayout as MailboxLayoutPref)
+      : DEFAULT_UI_PREFERENCES.mailboxLayout,
     uiDensity: VALID_DENSITIES.has(obj.uiDensity as UiDensityPref)
       ? (obj.uiDensity as UiDensityPref)
       : DEFAULT_UI_PREFERENCES.uiDensity,

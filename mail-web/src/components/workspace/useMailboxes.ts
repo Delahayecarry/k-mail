@@ -11,6 +11,7 @@ export function useMailboxes(primary: AccountItem, activeId: number, enabled: bo
   const [accounts, setAccounts] = useState([primary])
   const [accountsLoaded, setAccountsLoaded] = useState(false)
   const [more, setMore] = useState(false)
+  const [focusedOutsidePage, setFocusedOutsidePage] = useState(false)
   const [busy, setBusy] = useState(false)
   const [selectAll, setSelectAll] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -28,6 +29,7 @@ export function useMailboxes(primary: AccountItem, activeId: number, enabled: bo
       return
     }
     if (append && (request.current || !cursor.current)) return
+    if (!append) cursor.current = null
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
@@ -38,7 +40,12 @@ export function useMailboxes(primary: AccountItem, activeId: number, enabled: bo
       if (controller.signal.aborted) return
       const { list, selected, counts } = page
       cursor.current = page.more ? list.at(-1)! : null
-      if (!append) extra.current = selected?.accountId
+      if (!append) {
+        extra.current = selected?.accountId
+        setFocusedOutsidePage(Boolean(selected))
+      } else if (list.some(a => a.accountId === extra.current)) {
+        setFocusedOutsidePage(false)
+      }
       const added = append ? list.filter(a => a.accountId !== extra.current) : selected ? [...list, selected] : list
       const temp = added.filter(a => a.expireTime).length
       setRemaining(prev => {
@@ -89,6 +96,7 @@ export function useMailboxes(primary: AccountItem, activeId: number, enabled: bo
       if (controller.signal.aborted) return
       if (page.list[0]) {
         const item = page.list[0]
+        setFocusedOutsidePage(true)
         setAccounts(prev => prev.some(a => a.accountId === activeId) ? prev : [...prev, item])
         setRemaining(prev => ({ all: Math.max(0, prev.all - 1), temp: Math.max(0, prev.temp - Number(Boolean(item.expireTime))) }))
       } else setResolved(activeId)
@@ -97,5 +105,6 @@ export function useMailboxes(primary: AccountItem, activeId: number, enabled: bo
   }, [activeId, resolved, missing, busy])
 
   return { accounts, setAccounts, accountsLoaded, loadAccounts, pendingAccountDeletesRef, selectAll, setSelectAll,
-    restoring: missing && activeId !== resolved, remaining, more, busy, failed, retry: () => loadAccounts(Boolean(cursor.current)) }
+    restoring: missing && activeId !== resolved, remaining, more, busy: busy || query !== search.trim(), failed,
+    focusedOutsidePage, retry: () => loadAccounts(Boolean(cursor.current)) }
 }

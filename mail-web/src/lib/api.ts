@@ -315,10 +315,16 @@ export const api = {
       body: { accountId, ttlMinutes },
     }),
 
-  setAccountTop: (accountId: number) =>
+  setAccountTop: (accountId: number, pinned = true) =>
     request('/account/setAsTop', {
       method: 'PUT',
-      body: { accountId },
+      body: { accountId, pinned },
+    }),
+
+  setAccountsTop: (accountIds: number[]) =>
+    request('/account/setAsTop', {
+      method: 'PUT',
+      body: { accountIds },
     }),
 
   setAccountAllReceive: (accountId: number) =>

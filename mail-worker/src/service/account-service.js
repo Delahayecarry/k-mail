@@ -362,12 +362,42 @@ const accountService = {
 	},
 
 	async setAsTop(c, params, userId) {
-		const { accountId } = params;
+		const batch = params?.accountIds !== undefined;
+		const accountId = typeof params?.accountId === 'string' ? Number(params.accountId) : params?.accountId;
+		const input = batch ? params.accountIds : [accountId];
+		if (!Array.isArray(input) || (batch && params.pinned === false)) return;
+		const ids = [...new Set(input.filter(id => Number.isSafeInteger(id) && id > 0))];
+		if (!ids.length) return;
+
 		const userRow = await userService.selectById(c, userId);
-		const mainAccountRow = await accountService.selectByEmailIncludeDel(c, userRow.email);
-		let mainSort = mainAccountRow.sort === 0 ? 2 : mainAccountRow.sort + 1;
-		await orm(c).update(account).set({ sort: mainSort }).where(eq(account.accountId, mainAccountRow.accountId)).run();
-		await orm(c).update(account).set({ sort: mainSort - 1 }).where(and(eq(account.accountId, accountId),eq(account.userId,userId))).run();
+		if (params.pinned === false) {
+			// 取消置顶只复原本人的副邮箱，保留主邮箱和其他置顶邮箱的排序值。
+			await orm(c).update(account).set({ sort: 0 }).where(and(
+				eq(account.accountId, accountId),
+				eq(account.userId, userId),
+				eq(account.isDel, isDel.NORMAL),
+				sql`${account.email} COLLATE NOCASE <> ${userRow.email}`
+			)).run();
+			return;
+		}
+		// 单条语句同步更新主邮箱和同批副邮箱。用一个 JSON 参数传入所有 ID，避免 D1 绑定数量限制。
+		// 同一批共用一个排序值，list 再按 account_id 升序分页。没有可操作的副邮箱时主邮箱也不动。
+		await c.env.db.prepare(`
+			WITH targets AS (
+				SELECT account_id FROM account
+				WHERE user_id = ?1 AND is_del = 0 AND email COLLATE NOCASE <> ?2
+					AND account_id IN (SELECT value FROM json_each(?3))
+			), main AS (
+				SELECT account_id, MAX(sort, 1) AS top_sort FROM account
+				WHERE user_id = ?1 AND is_del = 0 AND email COLLATE NOCASE = ?2
+				LIMIT 1
+			)
+			UPDATE account
+			SET sort = CASE WHEN account.account_id = main.account_id THEN main.top_sort + 1 ELSE main.top_sort END
+			FROM main
+			WHERE EXISTS (SELECT 1 FROM targets)
+				AND (account.account_id = main.account_id OR account.account_id IN (SELECT account_id FROM targets))
+		`).bind(userId, userRow.email, JSON.stringify(ids)).run();
 	},
 
 	async addRandom(c, params = {}, userId) {

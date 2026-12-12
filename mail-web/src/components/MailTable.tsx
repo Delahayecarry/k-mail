@@ -23,6 +23,7 @@ export interface MailListFooterProps {
   hasMore: boolean
   loading: boolean
   onLoadMore: () => void
+  autoLoad?: boolean
 }
 
 /** 列表底部的分页状态：滚动到底自动续载，同时保留一个可点击的按钮 */
@@ -33,6 +34,7 @@ export function MailListFooter({
   hasMore,
   loading,
   onLoadMore,
+  autoLoad = true,
 }: MailListFooterProps) {
   const sentinelRef = useRef<HTMLDivElement>(null)
   const onLoadMoreRef = useRef(onLoadMore)
@@ -40,7 +42,7 @@ export function MailListFooter({
 
   useEffect(() => {
     const el = sentinelRef.current
-    if (!el || !hasMore) return
+    if (!el || !hasMore || !autoLoad) return
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) onLoadMoreRef.current()
@@ -49,7 +51,7 @@ export function MailListFooter({
     )
     observer.observe(el)
     return () => observer.disconnect()
-  }, [hasMore, shown])
+  }, [hasMore, shown, autoLoad])
 
   if (shown === 0) return null
 

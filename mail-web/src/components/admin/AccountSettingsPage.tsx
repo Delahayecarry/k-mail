@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import DOMPurify from 'dompurify'
 import {
+  AtSign,
   Check,
+  ChevronDown,
   Columns2,
   Info,
   Loader2,
@@ -11,6 +13,7 @@ import {
   Moon,
   Palette,
   Pencil,
+  Pin,
   RotateCcw,
   Search,
   Sun,
@@ -32,6 +35,7 @@ import {
   type ColorThemePref,
   type FontScalePref,
   type GlassIntensityPref,
+  type MailboxLayoutPref,
   type ReaderThemePref,
   type UiDensityPref,
   type VisualStylePref,
@@ -70,7 +74,7 @@ const DICT = {
     noMatch: '未找到匹配的设置分组',
     instantApply: '改动会自动保存并立即生效',
     secAppearance: '外观',
-    secAppearanceDesc: '主题、强调色、字号与界面材质',
+    secAppearanceDesc: '邮箱侧栏布局、主题、强调色、字号与界面材质',
     secReading: '阅读与布局',
     secReadingDesc: '邮件工作台的侧栏与 HTML 邮件显示方式',
     secProfile: '账户与安全',
@@ -80,6 +84,12 @@ const DICT = {
     resetBtn: '恢复默认',
     resetToast: '已恢复默认外观',
     undo: '撤销',
+
+    mailboxLayout: '邮箱侧栏布局',
+    layoutPinned: '置顶双行',
+    layoutPinnedDesc: '常用邮箱置顶，名称和域名分两行显示',
+    layoutDomain: '域名紧凑',
+    layoutDomainDesc: '按域名折叠分组，每行显示一个邮箱',
 
     // 主题
     themeGroup: '主题',
@@ -176,7 +186,7 @@ const DICT = {
     noMatch: 'No matching settings section',
     instantApply: 'Changes are saved and applied instantly',
     secAppearance: 'Appearance',
-    secAppearanceDesc: 'Theme, accent color, text size and surface material',
+    secAppearanceDesc: 'Mailbox layout, theme, accent color, text size and surface material',
     secReading: 'Reading & Layout',
     secReadingDesc: 'Mailbox rail and how HTML emails are displayed',
     secProfile: 'Account & Security',
@@ -186,6 +196,12 @@ const DICT = {
     resetBtn: 'Reset',
     resetToast: 'Appearance reset to defaults',
     undo: 'Undo',
+
+    mailboxLayout: 'Mailbox sidebar layout',
+    layoutPinned: 'Pinned, two lines',
+    layoutPinnedDesc: 'Keep pinned mailboxes first and show addresses on two lines.',
+    layoutDomain: 'Compact by domain',
+    layoutDomainDesc: 'Show one row per mailbox in collapsible domain groups.',
 
     themeGroup: 'Theme',
     modeLabel: 'Color mode',
@@ -440,7 +456,7 @@ export default function AccountSettingsPage({
       icon: Palette,
       squircleClass: 'bg-gradient-to-b from-[#7C7AFF] to-[#4F46E5]',
       keywords:
-        'appearance theme dark light system accent liquid glass frosted crisp density font language 外观 主题 深色 浅色 跟随系统 强调色 液态玻璃 磨砂 纯色 密度 字号 语言',
+        'appearance theme dark light system accent liquid glass frosted crisp density font language mailbox sidebar layout pinned compact domain 外观 主题 深色 浅色 跟随系统 强调色 液态玻璃 磨砂 纯色 密度 字号 语言 邮箱侧栏布局 置顶双行 域名紧凑 分组 折叠',
     },
     {
       id: 'reading',
@@ -631,6 +647,49 @@ export default function AccountSettingsPage({
             {/* ============================================================== */}
             {section === 'appearance' && (
               <div className="flex flex-col gap-6">
+                <fieldset className="@container min-w-0">
+                  <legend className="mb-2 px-0.5 text-[13px] font-semibold tracking-tight text-fg">
+                    {tt('mailboxLayout')}
+                  </legend>
+                  <div className="grid gap-2.5 @xl:grid-cols-2">
+                    {([
+                      { id: 'pinned', name: tt('layoutPinned'), hint: tt('layoutPinnedDesc') },
+                      { id: 'domain', name: tt('layoutDomain'), hint: tt('layoutDomainDesc') },
+                    ] as const).map(({ id, name, hint }) => {
+                      const chosen = uiPrefs.mailboxLayout === id
+                      return (
+                        <label
+                          key={id}
+                          className={cn(
+                            'flex cursor-pointer items-center gap-3 rounded-[var(--card-radius)] border bg-surface p-3 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent',
+                            chosen ? 'border-accent ring-1 ring-accent/30' : 'border-line hover:border-line-strong hover:bg-surface-2'
+                          )}
+                        >
+                          <MailboxLayoutPreview layout={id} />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center justify-between gap-2 text-[13px] font-medium text-fg">
+                              {name}
+                              <input
+                                type="radio"
+                                name="mailboxLayout"
+                                value={id}
+                                aria-label={name}
+                                aria-describedby={`mailbox-layout-${id}-hint`}
+                                checked={chosen}
+                                onChange={() => updateUiPreferences({ mailboxLayout: id })}
+                                className="size-4 shrink-0 cursor-pointer"
+                              />
+                            </span>
+                            <span id={`mailbox-layout-${id}-hint`} className="mt-1 block text-[12px] leading-snug text-fg-2">
+                              {hint}
+                            </span>
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                </fieldset>
+
                 {/* 主题：明暗模式 + 浅色 / 深色各选一套 */}
                 <SettingsGroup title={tt('themeGroup')}>
                   <div className="rc-row flex-wrap">
@@ -1188,6 +1247,32 @@ function SettingsGroup({ title, children }: { title: string; children: React.Rea
       <h3 className="mb-2 px-0.5 text-[13px] font-semibold tracking-tight text-fg">{title}</h3>
       <div className="rc-group">{children}</div>
     </section>
+  )
+}
+
+function MailboxLayoutPreview({ layout }: { layout: MailboxLayoutPref }) {
+  const compact = layout === 'domain'
+  const Icon = compact ? AtSign : Pin
+  return (
+    <span aria-hidden="true" className="flex h-[68px] w-[88px] shrink-0 flex-col justify-evenly rounded-lg border border-line bg-surface-2 px-1.5 py-1">
+      <span className="flex items-center gap-1 px-1 text-fg-3">
+        <Icon className="size-3" />
+        <span className={cn('h-[3px] rounded-full bg-fg-3/50', compact ? 'w-8' : 'w-4')} />
+        <ChevronDown className="ml-auto size-3" />
+      </span>
+      {(compact ? [32, 22, 28] : [24, 18]).map((width, i) => (
+        <span key={width} className={cn('flex items-center gap-1.5 rounded px-1 py-0.5', i === 0 && 'bg-accent-tint')}>
+          <span className={cn(
+            compact ? 'size-1.5 rounded-full' : 'size-3.5 rounded',
+            i === 0 ? 'bg-accent/80' : 'bg-fg-3/40'
+          )} />
+          <span className="flex flex-col gap-[3px]">
+            <span style={{ width }} className={cn('h-[3px] rounded-full', i === 0 ? 'bg-accent-ink' : 'bg-fg-2/65')} />
+            {!compact && <span className="h-[3px] w-10 rounded-full bg-fg-3/35" />}
+          </span>
+        </span>
+      ))}
+    </span>
   )
 }
 
