@@ -66,10 +66,9 @@ export function CreateMailboxModal({
   verify?: Pick<AddMailboxVerify, 'required' | 'siteKey' | 'setOpen'>
 }) {
   const t = (k: Parameters<typeof getText>[1]) => getText(lang, k)
-  const list = domains.length ? domains : ['@example.com']
   const [prefix, setPrefix] = useState('')
   // 记住上次用的域名和有效期，下次打开直接沿用
-  const [selectedDomain, setSelectedDomain] = useState(() => readCreatePrefs().domain || list[0])
+  const [selectedDomain, setSelectedDomain] = useState(() => readCreatePrefs().domain || '')
   const [ttlMinutes, setTtlMinutes] = useState<number>(() => {
     const ttl = readCreatePrefs().ttl
     return TTL_PRESETS.some((p) => p.minutes === ttl) ? (ttl as number) : 1440
@@ -80,7 +79,7 @@ export function CreateMailboxModal({
   const [now, setNow] = useState(() => Date.now())
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const domain = list.includes(selectedDomain) ? selectedDomain : list[0]
+  const domain = domains.includes(selectedDomain) ? selectedDomain : domains[0] || ''
   const cleanPrefix = prefix.trim()
   const minLen = minEmailPrefix || 0
 
@@ -92,7 +91,7 @@ export function CreateMailboxModal({
       : cleanPrefix.length < minLen
         ? t('prefixTooShort').replace('{n}', String(minLen))
         : ''
-  const canSubmit = Boolean(cleanPrefix) && !prefixError && !loading
+  const canSubmit = Boolean(domain && cleanPrefix) && !prefixError && !loading
 
   const submitRef = useRef<() => void>(() => {})
   const gate = useTurnstileGate({
@@ -121,7 +120,7 @@ export function CreateMailboxModal({
     const at = value.indexOf('@')
     if (at !== -1) {
       const typedDomain = '@' + value.slice(at + 1).toLowerCase()
-      const match = list.find((d) => d.toLowerCase() === typedDomain)
+      const match = domains.find((d) => d.toLowerCase() === typedDomain)
       if (match) setSelectedDomain(match)
       value = value.slice(0, at)
     }
@@ -130,15 +129,14 @@ export function CreateMailboxModal({
 
   function fillRandom() {
     setPrefix(randomPrefix())
-    if (list.length > 1) setSelectedDomain(list[Math.floor(Math.random() * list.length)])
+    if (domains.length > 1) setSelectedDomain(domains[Math.floor(Math.random() * domains.length)])
     setTouched(true)
     inputRef.current?.focus()
   }
 
   async function submit() {
-    if (!cleanPrefix || loading) return
     setTouched(true)
-    if (prefixError) return
+    if (!canSubmit) return
     const email = `${cleanPrefix}${domain}`
     if (!isEmail(email)) {
       toast.error(authText(lang, 'notEmail'))
@@ -240,19 +238,19 @@ export function CreateMailboxModal({
               spellCheck={false}
               className="min-w-0 flex-1 rounded-l-xl bg-transparent px-3.5 font-mono text-[14px] text-fg placeholder:font-sans placeholder:text-fg-3 focus:outline-none"
             />
-            {list.length > 1 ? (
+            {domains.length > 1 ? (
               <Select
                 value={domain}
                 onChange={setSelectedDomain}
-                options={list.map((d) => ({ value: d, label: d }))}
+                options={domains.map((d) => ({ value: d, label: d }))}
                 label={t('selectDomain')}
                 searchPlaceholder={t('searchDomain')}
                 align="end"
                 className="h-full max-w-[52%] shrink-0 rounded-none border-0 border-l border-line bg-surface-2 font-mono text-[13px] hover:bg-surface-3 focus-visible:border-line focus-visible:ring-0 data-[state=open]:border-line data-[state=open]:bg-surface-3 data-[state=open]:ring-0"
               />
             ) : (
-              <span className="flex shrink-0 items-center border-l border-line bg-surface-2 px-3 font-mono text-[13px] text-fg-2">
-                {domain}
+              <span className="flex max-w-[52%] shrink-0 items-center border-l border-line bg-surface-2 px-3 font-mono text-[13px] text-fg-2">
+                <span className="truncate" title={domain}>{domain}</span>
               </span>
             )}
             <button

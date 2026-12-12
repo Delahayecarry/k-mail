@@ -4,11 +4,14 @@ import {
   Inbox,
   Languages,
   LogOut,
+  Mail,
   Menu,
   Palette,
   PenSquare,
+  Send,
   Settings,
   UserCog,
+  type LucideIcon,
 } from 'lucide-react'
 import type { UserInfo } from '@/lib/api'
 import { getText, type Lang } from '@/lib/i18n'
@@ -25,6 +28,7 @@ import {
 import { AppearancePopover } from '@/components/AppearancePopover'
 import { BrandLogo } from '@/components/BrandLogo'
 import { DiceIcon } from '@/components/DiceIcon'
+import { limitedQuota, type Quota, type SendQuota } from './workspace/limits'
 
 export type TopNavDest = 'mail' | 'admin' | 'account'
 
@@ -38,6 +42,8 @@ export interface WorkspaceTopBarProps {
   wsConnected: boolean
   canSendEmail: boolean
   canAddAccount: boolean
+  mailboxCount: number | null
+  sendQuota: SendQuota | null
   generatingRandom: boolean
   onSelectDest: (dest: TopNavDest) => void
   onPreloadDest: (dest: TopNavDest) => void
@@ -59,6 +65,8 @@ export function WorkspaceTopBar({
   wsConnected,
   canSendEmail,
   canAddAccount,
+  mailboxCount,
+  sendQuota,
   generatingRandom,
   onSelectDest,
   onPreloadDest,
@@ -70,6 +78,11 @@ export function WorkspaceTopBar({
   onLogout,
 }: WorkspaceTopBarProps) {
   const t = useCallback((k: Parameters<typeof getText>[1]) => getText(lang, k), [lang])
+  const mailboxQuota = canAddAccount && mailboxCount !== null
+    ? limitedQuota(mailboxCount, user.role?.accountCount)
+    : null
+  const sendingEnabled = canSendEmail && user.role?.sendType !== 'ban'
+  const sending = sendingEnabled ? sendQuota : null
 
   const navItems = [
     { id: 'mail' as TopNavDest, label: t('navMail'), Icon: Inbox, badge: unreadCount },
@@ -287,7 +300,7 @@ export function WorkspaceTopBar({
               </span>
             </button>
           </DropdownTrigger>
-          <DropdownContent align="end" className="w-[248px]">
+          <DropdownContent align="end" className="w-[272px] max-w-[calc(100vw-20px)]">
             <div className="flex items-center gap-3 px-3 pb-2.5 pt-2">
               <span
                 className={cn(
@@ -304,7 +317,23 @@ export function WorkspaceTopBar({
                 <div className="truncate font-mono text-[11px] text-fg-3">{user.email}</div>
               </div>
             </div>
-            <DropdownSeparator />
+            <dl className="mx-1 mb-1.5 space-y-3 rounded-xl border border-line bg-surface-2/60 p-2.5 text-xs tabular-nums">
+              <QuotaRow
+                icon={Mail}
+                label={t('quotaMailboxesCreated')}
+                used={mailboxCount}
+                quota={mailboxQuota}
+                remainingText={t('quotaMailboxesLeft')}
+                fallback={canAddAccount ? t('quotaUnlimited') : t('quotaCreateDisabled')}
+              />
+              <QuotaRow
+                icon={Send}
+                label={sending ? t(sending.daily ? 'quotaSentToday' : 'quotaSentTotal') : t('quotaSending')}
+                quota={sending}
+                remainingText={t('quotaSendsLeft')}
+                fallback={t(!sendingEnabled ? 'quotaSendDisabled' : user.role?.sendType === 'internal' ? 'quotaInternalOnly' : 'quotaUnlimited')}
+              />
+            </dl>
             <DropdownItem onSelect={() => onOpenAccountTab('appearance')}>
               <Palette className="h-4 w-4 text-accent" />
               <span>{t('appearanceQuick')}</span>
@@ -328,5 +357,41 @@ export function WorkspaceTopBar({
         </Dropdown>
       </div>
     </header>
+  )
+}
+
+function QuotaRow({ icon: Icon, label, quota, used = quota?.used, remainingText, fallback }: {
+  icon: LucideIcon
+  label: string
+  quota: Quota | null
+  used?: number | null
+  remainingText: string
+  fallback: string
+}) {
+  const exhausted = quota?.remaining === 0
+  const status = quota ? remainingText.replace('{n}', String(quota.remaining)) : fallback
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+      <dt className="flex items-center gap-1.5 text-fg-2">
+        <Icon aria-hidden className="h-3.5 w-3.5 text-fg-3" />
+        {label}
+        {used !== undefined && (
+          <span className="font-medium text-fg">
+            {used ?? '—'}{quota && <span className="text-fg-3"> / {quota.limit}</span>}
+          </span>
+        )}
+      </dt>
+      <dd className={cn('ml-auto font-medium', exhausted ? 'text-amber-600 dark:text-amber-400' : 'text-accent-ink')}>
+        {used === null ? '—' : status}
+      </dd>
+      {quota && (
+        <div aria-hidden className="h-1 w-full overflow-hidden rounded-full bg-line-strong">
+          <div
+            className={cn('h-full rounded-full', exhausted ? 'bg-amber-500' : 'bg-accent')}
+            style={{ width: `${Math.min(100, quota.used / quota.limit * 100)}%` }}
+          />
+        </div>
+      )}
+    </div>
   )
 }

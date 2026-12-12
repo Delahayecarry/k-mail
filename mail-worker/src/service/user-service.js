@@ -51,6 +51,9 @@ const userService = {
 		if (c.env.admin === userRow.email) {
 			user.role = constant.ADMIN_ROLE
 			user.type = 0;
+		} else if (!permKeys.includes('account:query')) {
+			// 邮箱添加与查看是独立权限。没有列表时只补充本人的额度用量。
+			user.accountCount = await accountService.countUserAccount(c, userId);
 		}
 
 		return user;

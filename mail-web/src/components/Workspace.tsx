@@ -57,6 +57,7 @@ import { useRealtimeMail } from './workspace/useRealtimeMail'
 import { useMailboxes } from './workspace/useMailboxes'
 import { MailboxList } from './workspace/MailboxList'
 import { splitEmailAddress } from './workspace/mailbox-groups'
+import { creationDomains, sendingQuota } from './workspace/limits'
 import { WindowedRows } from './workspace/WindowedRows'
 import { getMailInsight } from '@/lib/mail-insight'
 import {
@@ -233,8 +234,13 @@ export function Workspace({
     [permSet]
   )
 
+  const createDomains = useMemo(
+    () => creationDomains(config.domainList ?? [], user.role?.availDomain),
+    [config.domainList, user.role?.availDomain]
+  )
   const canAddAccount =
-    hasPerm('account:add') && config.addEmail === 0 && config.manyEmail === 0
+    hasPerm('account:add') && config.addEmail === 0 && config.manyEmail === 0 && createDomains.length > 0
+  const canListAccounts = hasPerm('account:query')
   const canDeleteAccount = hasPerm('account:delete')
   const canShareAccount = hasPerm('account:share')
   const canDeleteEmail = hasPerm('email:delete')
@@ -322,14 +328,9 @@ export function Workspace({
   const [composeDraft, setComposeDraft] = useState<MailDraft | null>(null)
   const drafts = useDrafts(user.userId)
   const [composePreset, setComposePreset] = useState<ComposePreset | null>(null)
-  // 本次登录后新发出的封数，用来实时更新发件额度
+  // 与服务端一致，按发送成功的收件人数量扣减（含抄送、密送）。
   const [sentSinceLogin, setSentSinceLogin] = useState(0)
-  const sendQuota = useMemo(() => {
-    const limit = Number(user.role?.sendCount) || 0
-    const type = user.role?.sendType
-    if (!(limit > 0) || (type !== 'day' && type !== 'count')) return null
-    return { used: (Number(user.sendCount) || 0) + sentSinceLogin, limit, daily: type === 'day' }
-  }, [user.role?.sendCount, user.role?.sendType, user.sendCount, sentSinceLogin])
+  const sendQuota = useMemo(() => sendingQuota(user, sentSinceLogin), [user, sentSinceLogin])
   const openCompose = useCallback((draft: MailDraft | null = null) => {
     setComposeDraft(draft)
     setComposePreset(null)
@@ -393,7 +394,7 @@ export function Workspace({
   const loadedCacheKeyRef = useRef<string | null>(null)
   const lastScopeIdRef = useRef<string | null>(null)
   const loadingMoreRef = useRef(false)
-  const directory = useMailboxes(user.account, activeAccountId, hasPerm('account:query'), mailboxFilter, mailboxQuery)
+  const directory = useMailboxes(user.account, activeAccountId, canListAccounts, mailboxFilter, mailboxQuery)
   const { accounts, setAccounts, accountsLoaded, loadAccounts, pendingAccountDeletesRef, remaining } = directory
   // 删除邮件同理：按每次删除操作记录，撤销时放回原列表
   const pendingEmailDeletesRef = useRef(new Set<number>())
@@ -451,6 +452,11 @@ export function Workspace({
     temp += remaining.temp
     return { all, temp, perm: all - temp }
   }, [accounts, remaining])
+
+  // 无列表权限时，本地只有主邮箱和本次会话新增的邮箱，主邮箱已计入服务端总数。
+  const createdCount = canListAccounts
+    ? (accountsLoaded ? mailboxCounts.all : null)
+    : (user.accountCount == null ? null : user.accountCount + accounts.length - 1)
 
   const folderNavRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -960,6 +966,7 @@ export function Workspace({
       void loadAccounts()
       liveScopeRef.current.reload()
     } else if (event.type === 'sent') {
+      if (sendQuota && event.count > 0) setSentSinceLogin(n => n + event.count)
       if (tab === 'sent') liveScopeRef.current.reload()
     } else if (event.type === 'star') {
       if (tab === 'starred') liveScopeRef.current.reload()
@@ -1102,7 +1109,7 @@ export function Workspace({
   const addVerify = useAddMailboxVerify(config, lang)
 
   const handleQuickRandom = async (ttlMinutes = 1440) => {
-    if (generatingRandom) return
+    if (!canAddAccount || generatingRandom) return
     setGeneratingRandom(true)
     try {
       const created = await addVerify.run((token) =>
@@ -2456,6 +2463,8 @@ export function Workspace({
             wsConnected={wsConnected}
             canSendEmail={canSendEmail}
             canAddAccount={canAddAccount}
+            mailboxCount={createdCount}
+            sendQuota={sendQuota}
             generatingRandom={generatingRandom}
             onSelectDest={handleSelectTopDest}
             onPreloadDest={preloadTopDest}
@@ -3125,9 +3134,9 @@ export function Workspace({
       </AnimatePresence>
 
       <CreateMailboxModal
-        open={createOpen}
+        open={createOpen && canAddAccount}
         onOpenChange={setCreateOpen}
-        domains={config.domainList || []}
+        domains={createDomains}
         lang={lang}
         minEmailPrefix={config.minEmailPrefix}
         verify={addVerify}
@@ -3166,7 +3175,7 @@ export function Workspace({
         open={composeOpen}
         onOpenChange={setComposeOpen}
         fromAccount={activeAccount}
-        remoteAccounts={hasPerm('account:query') && (directory.more || remaining.all > 0)}
+        remoteAccounts={canListAccounts && (directory.more || remaining.all > 0)}
         accounts={accounts}
         primaryEmail={user.email}
         userId={user.userId}
@@ -3182,7 +3191,7 @@ export function Workspace({
           const nav = sentNavRef.current
           const onSentList = nav.view === 'mail' && nav.tab === 'sent' && nav.activeAccountId === accountId
           if (!open) {
-            publish({ type: 'sent' })
+            publish({ type: 'sent', count })
             if (nav.hasQuota) setSentSinceLogin((n) => n + count)
             if (onSentList) void nav.reload()
             return

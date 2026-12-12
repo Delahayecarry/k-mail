@@ -32,6 +32,7 @@ import {
 } from '@/lib/utils'
 import { Button, Modal } from '@/components/ui'
 import { isEmail } from '@/components/auth/verify'
+import type { SendQuota } from './workspace/limits'
 
 const MAX_RECIPIENTS = 50
 /** 与后端一致：附件最多 10 个；总大小按 Resend 与 Cloudflare 的限制留出 base64 膨胀的余量 */
@@ -663,7 +664,7 @@ function ComposeForm({
   preset?: ComposePreset | null
   lang: Lang
   /** 角色的发件额度：used 已用、limit 上限，daily 表示每日重置；不限额时为空 */
-  quota?: { used: number; limit: number; daily: boolean } | null
+  quota?: SendQuota | null
   /** 站点自己的域名（带 @），用来判断收件人是否都在站内 */
   siteDomains?: string[]
   /** 角色只允许发给站内邮箱 */
@@ -914,12 +915,13 @@ function ComposeForm({
     })
   }
 
-  const allRecipients = [...recipients, ...cc, ...bcc]
+  // 与服务端扣减规则一致：同一地址同时出现在收件、抄送和密送中只计一次。
+  const allRecipients = [...new Map([...recipients, ...cc, ...bcc].map(r => [r.toLowerCase(), r])).values()]
   const invalid = allRecipients.filter((r) => !isEmail(r))
   const lowerDomains = siteDomains.map((d) => d.toLowerCase())
   const isSiteAddress = (address: string) => lowerDomains.some((d) => address.toLowerCase().endsWith(d))
   const externalRecipients = allRecipients.filter((r) => isEmail(r) && !isSiteAddress(r))
-  const quotaLeft = quota ? Math.max(0, quota.limit - quota.used) : null
+  const quotaLeft = quota?.remaining ?? null
 
   // 发送前就能确定会被服务端拒绝的情况，直接提示并禁用发送
   const blockingIssue = (() => {

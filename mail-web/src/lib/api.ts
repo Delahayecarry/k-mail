@@ -61,9 +61,15 @@ export interface UserInfo {
   email: string
   name: string
   account: AccountItem
+  /** 无邮箱列表权限时，服务端单独返回名下邮箱总数（含主邮箱）。 */
+  accountCount?: number
   role: {
     name: string
     roleId: number
+    /** 允许的域名，逗号分隔，不含 @；留空表示全部。 */
+    availDomain?: string | null
+    /** 邮箱数量上限，0 或空表示不限 */
+    accountCount?: number | null
     /** 发件次数上限，0 或空表示不限 */
     sendCount?: number | null
     /** day：每日限额；count：总限额；internal：只能发站内；ban：禁止发件 */
