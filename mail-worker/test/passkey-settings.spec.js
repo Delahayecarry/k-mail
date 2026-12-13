@@ -7,12 +7,14 @@ import settingService, { ensureSettingColumns } from '../src/service/setting-ser
 import userPasskeys from '../src/service/user-passkey-service';
 import verifyRecordService from '../src/service/verify-record-service';
 import { localD1, origin, seedLegacyPasskey } from './passkey-fixture';
+import constant from '../src/const/constant';
+import jwtUtils from '../src/utils/jwt-utils';
 
 const owner = { userId: 1, email: 'owner@example.com' };
 const defaults = { passkeyLogin: 0, passkeyRegister: 0, passkeyMax: 10, passwordLogin: 0 };
 let db, c, kv, approver;
 
-beforeEach(() => {
+beforeEach(async () => {
 	db = new DatabaseSync(':memory:');
 	const columns = Object.values(getTableColumns(setting))
 		.filter(col => !['passkey_login', 'passkey_register', 'passkey_max', 'password_login'].includes(col.name))
@@ -25,11 +27,15 @@ beforeEach(() => {
 	approver = null;
 	const d1 = localD1(db);
 	kv = new Map([[KvConst.SETTING, JSON.stringify({ emailPrefixFilter: '', resendTokens: {} })]]);
+	const jwt_secret = crypto.randomUUID();
+	const token = crypto.randomUUID();
+	const jwt = await jwtUtils.generateToken({ env: { jwt_secret } }, { userId: owner.userId, gen: constant.AUTH_GEN, token });
+	kv.set(KvConst.AUTH_INFO + owner.userId, JSON.stringify({ user: owner, tokens: [token] }));
 	c = {
-		req: { url: origin + '/api/setting/set', header: key => ({ Origin: origin, Authorization: 'owner-session' })[key] },
+		req: { url: origin + '/api/setting/set', header: key => ({ Origin: origin, Authorization: jwt })[key] },
 		get: key => key === 'user' ? owner : undefined,
 		env: {
-			admin: owner.email, domain: ['example.com'],
+			admin: owner.email, domain: ['example.com'], jwt_secret,
 			db: { ...d1, prepare: vi.fn(d1.prepare) },
 			kv: {
 				get: async (key, opts) => opts?.type === 'json' ? JSON.parse(kv.get(key) ?? null) : kv.get(key),
@@ -63,9 +69,13 @@ async function addPasskey(userId, lastLogin = Date.now(), site = origin) {
 	if (privileged && site === origin) approver = device;
 }
 
-it('旧 KV 与旧 D1 默认开启三项功能，网站配置、管理查询与登录策略保持一致', async () => {
-	expect(await settingService.websiteConfig(c)).toMatchObject(defaults);
+it('旧 KV 与旧 D1 默认开启三项功能，访客只获得登录开关，登录后与管理查询和登录策略保持一致', async () => {
+	const guest = await settingService.websiteConfig({ ...c, req: { header: () => undefined } });
+	expect(guest).toMatchObject({ passkeyLogin: 0, passwordLogin: 0 });
+	expect(guest).not.toHaveProperty('passkeyRegister');
+	expect(guest).not.toHaveProperty('passkeyMax');
 	expect(c.env.db.prepare).not.toHaveBeenCalled();
+	expect(await settingService.websiteConfig(c)).toMatchObject(defaults);
 	expect(await policy()).toEqual(defaults);
 	await save({ passkeyLogin: 1, passkeyMax: 1 });
 	expect(await settingService.get(c)).toMatchObject({ ...defaults, passkeyLogin: 1, passkeyMax: 1 });

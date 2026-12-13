@@ -198,7 +198,7 @@ it('只有站长登录会话可管理，完整授权也不能签发密钥、修�
 		['POST', '/account/random'], ['GET', '/email/detail'],
 		['GET', '/my/passkey/list'], ['POST', '/my/passkey/options'], ['POST', '/my/passkey/register'],
 		['POST', '/my/passkey/enable'], ['POST', '/my/passkey/migrate'], ['POST', '/my/passkey/remove'],
-		['GET', '/setting/query'], ['GET', '/user/allAccount'], ['POST', '/public/emailList'],
+		['GET', '/setting/query'], ['GET', '/user/allAccount'], ['GET', '/public/emailList'],
 		['GET', '/email/list/extra'], ['DELETE', '/account/list'], ['GET', '/allEmail/batchDelete/preview'],
 	]) expect((await call(token, path, method)).code).toBe(403);
 	expect((await call(member, '/my/loginUserInfo')).data.permKeys).not.toContain('*');
@@ -349,7 +349,7 @@ it('个人外观拒绝未登录、API 密钥和非法字段，读取外观失败
 	expect(fallback.data).not.toHaveProperty('appearance');
 });
 
-it('仅签发时返回明文，按站长身份精确授权，独立于登录会话和旧 public 密钥', async () => {
+it('仅签发时返回明文，按站长身份精确授权，独立于登录会话，旧 public 密钥失效', async () => {
 	const { token, key } = await create();
 	const stored = db.prepare('SELECT * FROM api_key').get();
 	expect(stored.token_hash).toMatch(/^[0-9a-f]{64}$/);
@@ -365,12 +365,70 @@ it('仅签发时返回明文，按站长身份精确授权，独立于登录会�
 	expect(JSON.stringify(listed)).not.toContain(token);
 	expect(JSON.stringify(listed)).not.toContain(stored.token_hash);
 	const legacy = crypto.randomUUID();
-	sessions.set(kvConst.PUBLIC_KEY, legacy);
+	sessions.set('public_key:', legacy);
 	sessions.delete(kvConst.AUTH_INFO + 1);
 	expect((await call(owner, '/api-key/list')).code).toBe(401);
 	expect((await call(token, '/account/list')).code).toBe(200);
 	expect((await call(legacy, '/account/list')).code).toBe(401);
-	expect((await call(legacy, '/public/emailList', 'POST', {})).code).toBe(200);
+	for (const credential of ['', legacy, member, await session(1, env.admin)]) {
+		for (const path of ['/public/emailList', '/public/addUser']) {
+			expect((await call(credential, path, 'POST', {})).code).toBe(401);
+		}
+	}
+});
+
+it('停用旧签发入口，任何输入均返回相同的迁移提示且不读取凭据或写入 KV', async () => {
+	const disabled = { ...env, db: undefined, kv: undefined };
+	for (const body of ['{', '{}', JSON.stringify({ email: env.admin, password }),
+		JSON.stringify({ email: 'other@example.com', password })]) {
+		const response = await app.request(origin + '/public/genToken', {
+			method: 'POST', body, headers: { 'Content-Type': 'application/json', 'Accept-Language': 'zh-CN' },
+		}, disabled);
+		expect(response.status).toBe(410);
+		expect(await response.json()).toEqual({ code: 410, message: '旧版令牌签发已停用，请在管理中心创建按接口授权的 API 密钥' });
+	}
+});
+
+it('批量建号和正文检索单独授权，旧权限不可用，撤销后立即拒绝', async () => {
+	const add = '/public/addUser';
+	const read = '/public/emailList';
+	const prior = await create(API_KEY_SCOPES.filter(s => !['user:batch-add', 'all-email:search'].includes(s)));
+	const writer = await create(['user:batch-add']);
+	const reader = await create(['all-email:search']);
+	const email = "o'brien@example.com";
+	const input = { list: [{ email, password: crypto.randomUUID() }] };
+	for (const credential of [prior.token, reader.token]) {
+		expect((await call(credential, add, 'POST', input)).code).toBe(403);
+	}
+	for (const credential of [prior.token, writer.token]) {
+		expect((await call(credential, read, 'POST', {})).code).toBe(403);
+	}
+	expect((await call(writer.token, add, 'POST', { list: [{ email, roleName: 'staff' }] })).code).toBe(403);
+	expect((await call(writer.token, add, 'POST', input)).code).toBe(200);
+	expect(db.prepare('SELECT email FROM user WHERE email=?').get(email)).toEqual({ email });
+	db.prepare('INSERT INTO email(account_id,user_id,to_email,text) VALUES(2,2,?,?)').run(email, 'local fixture');
+	expect((await call(reader.token, read, 'POST', { toEmail: email, size: '1', num: 1 })).data)
+		.toEqual([expect.objectContaining({ toEmail: email, text: 'local fixture' })]);
+	for (const params of [null, { size: -1 }, { size: 51 }, { num: 0 }, { toEmail: [] }]) {
+		expect((await call(reader.token, read, 'POST', params)).code).toBe(400);
+	}
+	expect((await revoke(reader.key)).code).toBe(200);
+	expect((await call(reader.token, read, 'POST', {})).code).toBe(401);
+});
+
+it('旧版 JWT 和旧 KV 会话不再能访问后台，旧 token 也不进入新设备列表', async () => {
+	const sessionToken = crypto.randomUUID();
+	const old = await jwtUtils.generateToken({ env }, { userId: 1, gen: 1, token: sessionToken });
+	sessions.set('auth-uid:1', { user: { userId: 1, email: env.admin }, tokens: [sessionToken] });
+	expect((await call(old, '/my/loginUserInfo')).code).toBe(401);
+	const signedIn = await call('', '/login', 'POST', { email: env.admin, password });
+	expect(signedIn.code).toBe(200);
+	const auth = sessions.get(kvConst.AUTH_INFO + 1);
+	expect(auth.tokens).not.toContain(sessionToken);
+	expect(auth.user).toEqual({ userId: 1, email: env.admin });
+	expect((await call(signedIn.data.token, '/my/loginUserInfo')).data.permKeys).toEqual(['*']);
+	auth.tokens.push(sessionToken);
+	expect((await call(old, '/my/loginUserInfo')).code).toBe(401);
 });
 
 it('编辑、停用、恢复、轮换和撤销即时生效，旧页面不能覆盖新版本或复活密钥', async () => {

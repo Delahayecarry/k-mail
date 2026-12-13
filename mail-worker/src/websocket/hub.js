@@ -1,6 +1,14 @@
 import { DurableObject } from 'cloudflare:workers';
 import { isRevoked } from '../security/session-revocation';
-import { CLOSE_REVOKED, SESSION_HEADER } from './notify';
+import { CLOSE_REVOKED, SESSION_HEADER, SESSION_PREFIX } from './notify';
+
+// 休眠连接可能跨版本保留。旧会话在下一次活动时关闭，不再接收邮件通知。
+function currentTag(ctx, socket) {
+	const [tag] = ctx.getTags(socket);
+	if (tag?.startsWith(SESSION_PREFIX)) return tag;
+	socket.close(1012, 'Please reconnect');
+	return null;
+}
 
 // 每个用户一个实例（按 userId 命名），全部邮件共用 ALL_EMAIL_HUB。
 // 使用 Hibernation WebSocket：空闲可休眠，连接仍保持。
@@ -13,8 +21,10 @@ export class MailHub extends DurableObject {
 		}
 
 		const tag = request.headers.get(SESSION_HEADER);
-		if (!tag || !/^[1-9]\d*:[0-9a-f]{64}$/.test(tag)) return new Response(null, { status: 403 });
-		const [userId, id] = tag.split(':');
+		if (!tag?.startsWith(SESSION_PREFIX) || !/^[1-9]\d*:[0-9a-f]{64}$/.test(tag.slice(SESSION_PREFIX.length))) {
+			return new Response(null, { status: 403 });
+		}
+		const [, userId, id] = tag.split(':');
 		const pair = new WebSocketPair();
 		this.ctx.acceptWebSocket(pair[1], [tag]);
 		// 先加入可被撤销的集合，再复核握手途中发生的登出。通过前不交出客户端连接。
@@ -34,10 +44,8 @@ export class MailHub extends DurableObject {
 		const removed = new Set(tags);
 		for (const socket of this.ctx.getWebSockets()) {
 			if (socket.readyState !== WebSocket.OPEN) continue;
-			const [tag] = this.ctx.getTags(socket);
-			// 旧版没有标记，无法判断归属。让旧连接自动重连并重新鉴权，不登出无关账号。
-			if (!tag) socket.close(1012, 'Please reconnect');
-			else if (removed.has(tag)) {
+			const tag = currentTag(this.ctx, socket);
+			if (tag && removed.has(tag)) {
 				// 某些客户端在等待关闭握手结束时会延迟触发 onclose。
 				try {
 					socket.send(JSON.stringify({ type: 'session_revoked' }));
@@ -53,7 +61,7 @@ export class MailHub extends DurableObject {
 	async notify(payload) {
 		const message = JSON.stringify(payload);
 		for (const socket of this.ctx.getWebSockets()) {
-			if (socket.readyState !== WebSocket.OPEN) continue;
+			if (socket.readyState !== WebSocket.OPEN || !currentTag(this.ctx, socket)) continue;
 			try {
 				socket.send(message);
 			} catch {
@@ -64,6 +72,7 @@ export class MailHub extends DurableObject {
 
 	// 处理客户端心跳：ping / { type: 'ping' } 回 pong，避免中间代理掐线。
 	async webSocketMessage(socket, message) {
+		if (!currentTag(this.ctx, socket)) return;
 		if (message === 'ping') {
 			socket.send('pong');
 			return;

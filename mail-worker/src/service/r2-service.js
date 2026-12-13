@@ -2,6 +2,7 @@ import s3Service from './s3-service';
 import settingService from './setting-service';
 import kvObjService from './kv-obj-service';
 import { publicFileHeaders } from '../utils/att-headers';
+import { isDeletableObjectKey, isObjectKey } from '../utils/file-utils';
 
 const r2Service = {
 
@@ -22,7 +23,7 @@ const r2Service = {
 	},
 
 	async putObj(c, key, content, metadata) {
-
+		if (!isObjectKey(key)) throw new Error('Invalid object key');
 		const storageType = await this.storageType(c);
 
 		if (storageType === 'KV') {
@@ -42,6 +43,8 @@ const r2Service = {
 	},
 
 	async getObj(c, key) {
+		// 在读取配置、选择存储后端之前拒绝非文件键，所有公开路由都走这里。
+		if (!isObjectKey(key)) return null;
 		const storageType = await this.storageType(c);
 
 		if (storageType === 'KV') {
@@ -63,30 +66,15 @@ const r2Service = {
 	 */
 	async toObjResp(c, key) {
 		try {
-			const storageType = await this.storageType(c);
-
-			if (storageType === 'KV') {
-				return await kvObjService.getObj(c, key);
-			}
-
-			if (storageType === 'R2') {
-				const obj = await c.env.r2.get(key);
-				if (!obj) {
-					return null;
-				}
-				return new Response(obj.body, {
-					headers: publicFileHeaders({
-						contentType: obj.httpMetadata?.contentType,
-						contentDisposition: obj.httpMetadata?.contentDisposition
-					})
-				});
-			}
-
-			if (storageType === 'S3') {
-				return await s3Service.getObj(c, key);
-			}
-
-			return null;
+			const obj = await this.getObj(c, key);
+			if (!obj || obj instanceof Response) return obj;
+			// KV 和 S3 已返回 Response，R2 返回 R2ObjectBody。
+			return new Response(obj.body, {
+				headers: publicFileHeaders({
+					contentType: obj.httpMetadata?.contentType,
+					contentDisposition: obj.httpMetadata?.contentDisposition
+				})
+			});
 		} catch (e) {
 			const status = e?.$metadata?.httpStatusCode;
 			const code = e?.name || e?.Code || e?.code;
@@ -98,7 +86,8 @@ const r2Service = {
 	},
 
 	async delete(c, key) {
-
+		const keys = Array.isArray(key) ? key : [key];
+		if (!keys.every(isDeletableObjectKey)) throw new Error('Invalid object key');
 		const storageType = await this.storageType(c);
 
 		if (storageType === 'KV') {

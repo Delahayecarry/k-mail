@@ -1,6 +1,5 @@
 import BizError from '../error/biz-error';
 import constant from '../const/constant';
-import KvConst from '../const/kv-const';
 import userContext, { getVerifiedSession } from './user-context';
 import dayjs from 'dayjs';
 import userService from '../service/user-service';
@@ -16,7 +15,6 @@ const exclude = [
 	'/setting/websiteConfig',
 	'/webhooks',
 	'/init',
-	'/public/genToken',
 	'/mail-share/read',
 	'/mail-share/content',
 	'/mail-share/translate',
@@ -118,11 +116,16 @@ const premKey = {
 app.use('*', async (c, next) => {
 
 	const path = c.req.path;
+	// 已停用的签发入口只返回迁移提示，不读取请求体或任何凭据。
+	if (path === '/public/genToken' && c.req.method === 'POST') return next();
 	const credential = c.req.header(constant.TOKEN_HEADER);
 	if (credential?.startsWith(API_KEY_PREFIX)) {
 		await apiKeyService.authenticate(c, credential);
 		return next();
 	}
+
+	// 这两个接口只允许显式授权的 API 密钥，不再接受 KV 旧令牌或网页登录会话。
+	if (path.startsWith('/public/')) throw new BizError(t('apiKeyInvalid'), 401);
 
 	const index = exclude.findIndex(item => {
 		return path.startsWith(item);
@@ -131,16 +134,6 @@ app.use('*', async (c, next) => {
 	if (index > -1) {
 		return await next();
 	}
-
-	if (path.startsWith('/public')) {
-
-		const userPublicToken = await c.env.kv.get(KvConst.PUBLIC_KEY);
-		if (!credential || credential !== userPublicToken) {
-			throw new BizError(t('publicTokenFail'), 401);
-		}
-		return await next();
-	}
-
 
 	const session = await getVerifiedSession(c.env, credential);
 	if (!session) throw new BizError(t('authExpired'), 401);

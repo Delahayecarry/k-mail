@@ -3,7 +3,7 @@ import { att } from '../entity/att';
 import { and, eq, isNull, inArray, desc, sql } from 'drizzle-orm';
 import r2Service from './r2-service';
 import constant from '../const/constant';
-import fileUtils from '../utils/file-utils';
+import fileUtils, { isDeletableObjectKey } from '../utils/file-utils';
 import { attConst } from '../const/entity-const';
 import { parseHTML } from 'linkedom';
 import { v4 as uuidv4 } from 'uuid';
@@ -283,10 +283,15 @@ const attService = {
 	async batchDelete(c, keys) {
 		if (!keys.length) return;
 
+		// 异常历史引用不应阻塞同批附件清理。真正的存储错误仍向上抛出供队列重试。
+		const attachments = keys.filter(key => isDeletableObjectKey(key) && key.startsWith(constant.ATTACHMENT_PREFIX));
+		if (attachments.length !== keys.length) {
+			console.warn('跳过无效附件引用，数量', keys.length - attachments.length);
+		}
 		const BATCH_SIZE = 1000;
 
-		for (let i = 0; i < keys.length; i += BATCH_SIZE) {
-			const batch = keys.slice(i, i + BATCH_SIZE);
+		for (let i = 0; i < attachments.length; i += BATCH_SIZE) {
+			const batch = attachments.slice(i, i + BATCH_SIZE);
 			await r2Service.delete(c, batch);
 		}
 

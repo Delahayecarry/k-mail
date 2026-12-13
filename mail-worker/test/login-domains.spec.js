@@ -132,3 +132,47 @@ it('非法选择返回 400，不覆盖已保存的展示列表', async () => {
 	expect(stored()).toBe(previous);
 	expect(await website()).toMatchObject({ loginDomains: ['@a.test'], domainList: ['@a.test'] });
 });
+
+it('登录页不返回工作台字段和密钥，只在需要人机验证时提供公钥', async () => {
+	const conf = {
+		emailPrefixFilter: '', resendTokens: { 'a.test': 'private-resend' }, loginDomain: 1,
+		loginVerify: 1, registerVerify: 1, addEmailVerify: 0, siteKey: 'site-public', secretKey: 'private-turnstile',
+		githubClientId: 'disabled-app', githubClientSecret: 'private-oauth', githubSwitch: 1,
+		send: 0, manyEmail: 0, addEmail: 0, autoRefresh: 1, tgBotToken: 'private-bot', webhookSecret: 'private-webhook',
+	};
+	await env.kv.put(KvConst.SETTING, JSON.stringify(conf));
+	const guest = await website();
+	expect(guest).toMatchObject({ siteKey: null, domainList: [], githubClientId: '' });
+	for (const key of ['send', 'manyEmail', 'autoRefresh', 'addEmail', 'addEmailVerify', 'addVerifyOpen',
+		'tgBotToken', 'secretKey', 'resendTokens', 'githubClientSecret', 'webhookSecret', 'translate']) {
+		expect(guest).not.toHaveProperty(key);
+	}
+	await env.kv.put(KvConst.SETTING, JSON.stringify({ ...conf, loginVerify: 2 }));
+	expect(await website()).toMatchObject({ siteKey: 'site-public' });
+	await env.kv.put(KvConst.AUTH_INFO + 1, JSON.stringify({ user: { userId: 1 }, tokens: ['active'] }));
+	const jwt = await jwtUtils.generateToken(context(), { userId: 1, token: 'active', gen: constant.AUTH_GEN });
+	const loggedIn = await website(jwt);
+	expect(loggedIn).toMatchObject({ send: 0, addEmailVerify: 0, siteKey: 'site-public' });
+	expect(JSON.stringify(loggedIn)).not.toContain('private-');
+});
+
+it('管理设置不回显密钥，回传占位符不覆盖 OAuth 和 Webhook 的真实值', async () => {
+	db.exec(`UPDATE setting SET github_client_secret = 'private-oauth', webhook_secret = 'private-hook',
+		tg_bot_token = 'private-bot', s3_secret_key = 'private-s3', secret_key = 'private-site',
+		resend_tokens = '{"a.test":"private-mail"}'`);
+	await settingService.refresh(context());
+	const c = context();
+	const settings = await settingService.get(c);
+	expect(JSON.stringify(settings)).not.toContain('private-');
+	expect((await settingService.query(c)).githubClientSecret).toBe('private-oauth');
+	await settingService.set(context(), { githubClientSecret: settings.githubClientSecret });
+	await settingService.set(context(), { title: 'Changed', githubClientSecret: settings.githubClientSecret,
+		webhookSecret: settings.webhookSecret, secretKey: settings.secretKey, tgBotToken: settings.tgBotToken,
+		s3SecretKey: settings.s3SecretKey, resendTokens: settings.resendTokens });
+	expect(await settingService.query(context())).toMatchObject({
+		githubClientSecret: 'private-oauth', webhookSecret: 'private-hook', title: 'Changed', secretKey: 'private-site',
+		s3SecretKey: 'private-s3', tgBotToken: 'private-bot', resendTokens: { 'a.test': 'private-mail' }
+	});
+	await settingService.set(context(), { webhookSecret: '' });
+	expect((await settingService.query(context())).webhookSecret).toBe('');
+});

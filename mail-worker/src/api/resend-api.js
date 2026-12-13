@@ -4,7 +4,7 @@ app.post('/webhooks',async (c) => {
 	try {
 		await resendService.webhooks(c, await c.req.json());
 		return c.text('success', 200)
-	} catch (e) {
-		return  c.text(e.message, 500)
+	} catch {
+		return c.text('Webhook processing failed', 500);
 	}
 })

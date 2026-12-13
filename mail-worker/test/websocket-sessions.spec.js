@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import KvConst from '../src/const/kv-const';
 import { sessionId } from '../src/security/session-id';
-import { disconnectSessions } from '../src/websocket/notify';
+import { disconnectSessions, sessionTag } from '../src/websocket/notify';
 
 // 在 workerd 内直接接受 WebSocket，检查休眠标签、RPC 与关闭码，不依赖代理的 TCP 关闭超时。
 const wranglerRequire = createRequire(createRequire(import.meta.url).resolve('wrangler'));
@@ -19,22 +19,23 @@ beforeAll(async () => {
 			contents: `
 				import { MailHub } from '../src/websocket/hub';
 				import { handleWsUpgrade } from '../src/websocket/connect';
-				import { disconnectSessions, SESSION_HEADER } from '../src/websocket/notify';
+				import { disconnectSessions, SESSION_HEADER, sessionTag } from '../src/websocket/notify';
 				import { sessionId } from '../src/security/session-id';
 				import jwtUtils from '../src/utils/jwt-utils';
 				import constant from '../src/const/constant';
 
 				export class TestHub extends MailHub {
 					async fetch(request) {
-						if (request.url.endsWith('/legacy')) {
+						if (request.url.endsWith('/legacy') || request.url.endsWith('/old-tag')) {
 							const pair = new WebSocketPair();
-							this.ctx.acceptWebSocket(pair[1]);
+							const tags = request.url.endsWith('/old-tag') ? ['1:' + await sessionId('remote')] : [];
+							this.ctx.acceptWebSocket(pair[1], tags);
 							return new Response(null, { status: 101, webSocket: pair[0] });
 						}
 						if (request.headers.has('Authorization') || new URL(request.url).search) throw Error('credential forwarded');
 						// 在 Worker 已验签、hub 尚未接受连接时撤销。
 						const id = await sessionId('racing');
-						if (request.headers.get(SESSION_HEADER) === '1:' + id) {
+						if (request.headers.get(SESSION_HEADER) === sessionTag(1, id)) {
 							await this.env.db.prepare('INSERT INTO session_revocation VALUES (1, ?, ?)').bind(id, Date.now()).run();
 						}
 						return super.fetch(request);
@@ -64,6 +65,17 @@ beforeAll(async () => {
 						};
 						if (req.url.endsWith('/race')) {
 							return Response.json([await (await connect('racing')).closed, await (await connect('racing')).closed]);
+						}
+						if (req.url.endsWith('/generation')) {
+							const hub = env.ws.getByName('all-email');
+							const old = listen(await hub.fetch('https://mail-ws/old-tag', { headers: { Upgrade: 'websocket' } }));
+							const first = Promise.race([old.closed, old.message()]);
+							const current = await connect('local', 'all-email');
+							const received = current.message();
+							await hub.notify({ type: 'test' });
+							const result = [await first, await received];
+							current.socket.close();
+							return Response.json(result);
 						}
 						const id = await sessionId('remote');
 						const local = await connect('local');
@@ -114,6 +126,11 @@ it('握手中的撤销令连接立即关闭，带旧令牌重连也会被拒绝'
 	expect(await response.json()).toEqual([4403, 4401]);
 });
 
+it('休眠中的旧版带标签连接在收到下一条通知之前断开，新连接能收到通知', async () => {
+	const response = await worker.dispatchFetch('https://mail.example.com/generation');
+	expect(await response.json()).toEqual([1012, JSON.stringify({ type: 'test' })]);
+});
+
 it('单个通道故障不影响另一个通道或已完成的登出', async () => {
 	const close = vi.fn();
 	const ws = { getByName: name => {
@@ -122,5 +139,5 @@ it('单个通道故障不影响另一个通道或已完成的登出', async () =
 	} };
 	const id = await sessionId('remote');
 	await disconnectSessions({ ws }, 1, [id]);
-	expect(close).toHaveBeenCalledWith(['1:' + id]);
+	expect(close).toHaveBeenCalledWith([sessionTag(1, id)]);
 });

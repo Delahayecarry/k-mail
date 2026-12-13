@@ -49,6 +49,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	db.close();
 });
@@ -79,6 +80,45 @@ async function expectStoredSessions(count) {
 	expect(tokens).toHaveLength(count);
 	expect(Object.keys(sessions).sort()).toEqual(tokens.sort());
 }
+
+it('登录请求格式错误时在查询账号和计数前拒绝', async () => {
+	const prepare = vi.spyOn(env.db, 'prepare');
+	for (const body of ['{', 'null', '{}', { email }, { email: [email], password }, { email, password: {} },
+		{ email: '   ', password }, { email, password: '' }]) {
+		const response = await app.request(origin + '/login', {
+			method: 'POST', headers: { 'Content-Type': 'application/json' },
+			body: typeof body === 'string' ? body : JSON.stringify(body),
+		}, env);
+		expect(await response.json()).toEqual({ code: 400, message: 'Invalid email or password' });
+	}
+	expect(prepare).not.toHaveBeenCalled();
+});
+
+it('未知、禁用、已删除账号与错误密码返回相同结果，并执行相同轮数的密码哈希', async () => {
+	const derive = vi.spyOn(cryptoUtils, 'pbkdf2');
+	const rejected = { code: 501, message: 'Invalid email or password' };
+	expect(await call('/login', { email, password: 'wrong' })).toEqual(rejected);
+	expect(await call('/login', { email: 'missing@example.com', password })).toEqual(rejected);
+	db.exec('UPDATE user SET status = 1');
+	expect(await call('/login', { email, password })).toEqual(rejected);
+	db.exec('UPDATE user SET status = 0, is_del = 1');
+	expect(await call('/login', { email, password })).toEqual(rejected);
+	expect(derive.mock.calls.map(args => args[2])).toEqual([100000, 100000, 100000, 100000]);
+	await expectStoredSessions(1);
+});
+
+it('旧摘要密码错误同样执行 PBKDF2，成功后升级摘要并清除限流', async () => {
+	const salt = cryptoUtils.generateSalt();
+	db.prepare('UPDATE user SET password = ?, salt = ?').run(await cryptoUtils.genHashPassword(password, salt), salt);
+	const derive = vi.spyOn(cryptoUtils, 'pbkdf2');
+	expect(await call('/login', { email, password: 'wrong' }, undefined, 'POST', { 'Accept-Language': 'zh-CN' }))
+		.toEqual({ code: 501, message: '邮箱或密码错误' });
+	expect(derive).toHaveBeenCalledOnce();
+	expect(db.prepare('SELECT attempts FROM security_rate_limit').all()).toEqual([{ attempts: 1 }, { attempts: 1 }]);
+	expect((await call('/login', { email, password })).code).toBe(200);
+	expect(cryptoUtils.needsRehash(db.prepare('SELECT password FROM user').get().password)).toBe(false);
+	expect(db.prepare('SELECT attempts FROM security_rate_limit').all()).toEqual([]);
+});
 
 it('登录设备将当前会话置顶，其余按登录倒序展示设备和可信 IP，不返回会话凭据', async () => {
 	expect((await call('/my/sessions')).code).toBe(401);

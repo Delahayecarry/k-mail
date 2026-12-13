@@ -6,12 +6,14 @@ import setting from '../src/entity/setting';
 import { dbInit } from '../src/init/init';
 import settingService, { ensureSettingColumns } from '../src/service/setting-service';
 import verifyRecordService from '../src/service/verify-record-service';
+import constant from '../src/const/constant';
+import jwtUtils from '../src/utils/jwt-utils';
 
 let db, c;
 const save = trashRetentionDays => settingService.set(c, { trashRetentionDays });
 const stored = () => db.prepare('SELECT trash_retention_days, auto_clean_days FROM setting').get();
 
-beforeEach(() => {
+beforeEach(async () => {
 	db = new DatabaseSync(':memory:');
 	const columns = Object.values(getTableColumns(setting))
 		.filter(column => !['trash_retention_days', 'login_domains'].includes(column.name))
@@ -32,14 +34,17 @@ beforeEach(() => {
 	});
 	const kv = new Map([[KvConst.SETTING, JSON.stringify({ emailPrefixFilter: '', resendTokens: {} })]]);
 	const env = {
-		domain: ['a.test'],
+		domain: ['a.test'], jwt_secret: crypto.randomUUID(),
 		db: { prepare: vi.fn(prepare), batch: statements => Promise.all(statements.map(s => s.run())) },
 		kv: {
 			get: async (key, opts) => opts?.type === 'json' ? JSON.parse(kv.get(key) ?? null) : kv.get(key),
 			put: async (key, value) => kv.set(key, value)
 		}
 	};
-	c = { env };
+	const token = crypto.randomUUID();
+	const jwt = await jwtUtils.generateToken({ env }, { userId: 1, gen: constant.AUTH_GEN, token });
+	await env.kv.put(KvConst.AUTH_INFO + 1, JSON.stringify({ user: { userId: 1 }, tokens: [token] }));
+	c = { env, req: { header: name => name === constant.TOKEN_HEADER ? jwt : undefined } };
 	vi.spyOn(verifyRecordService, 'selectListByIP').mockResolvedValue([]);
 });
 
@@ -49,8 +54,9 @@ afterEach(() => {
 });
 
 it('旧缓存直接使用 30 天，刷新时补齐设置列且保留原自动清理天数', async () => {
-	expect(await settingService.websiteConfig(c)).toMatchObject({ trashRetentionDays: 30 });
+	expect(await settingService.websiteConfig({ env: c.env })).not.toHaveProperty('trashRetentionDays');
 	expect(c.env.db.prepare).not.toHaveBeenCalled();
+	expect(await settingService.websiteConfig(c)).toMatchObject({ trashRetentionDays: 30 });
 	await settingService.refresh(c);
 	expect(stored()).toEqual({ trash_retention_days: 30, auto_clean_days: 7 });
 	expect(await settingService.get(c)).toMatchObject({ trashRetentionDays: 30, loginDomains: null });

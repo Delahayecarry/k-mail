@@ -1,11 +1,29 @@
+import constant from '../const/constant';
+
+const safeExtension = /^\.[a-zA-Z0-9_+-]{1,255}$/;
+// 旧版存储键保留最后一个点之后的原文。只为删除兼容中文、空格及空后缀。
+const legacyExtension = /^\.[^./\\:%?#\p{C}\u2028\u2029]*$/u;
+
+// 文件和系统数据可能共用同一个 KV。只认本站生成的目录、内容摘要和单个扩展名。
+function matchesObjectKey(key, extension) {
+	if (typeof key !== 'string') return false;
+	const prefix = [constant.ATTACHMENT_PREFIX, constant.BACKGROUND_PREFIX].find(p => key.startsWith(p));
+	if (!prefix) return false;
+	const filename = key.slice(prefix.length);
+	return /^[0-9a-f]{32}/.test(filename) && (filename.length === 32 || extension.test(filename.slice(32)));
+}
+
+export const isObjectKey = key => matchesObjectKey(key, safeExtension);
+export const isDeletableObjectKey = key => matchesObjectKey(key, legacyExtension);
+
 const fileUtils = {
 	getExtFileName(filename) {
-		try {
-			const index = filename.lastIndexOf('.');
-			return index !== -1 ? filename.slice(index) : '';
-		} catch (e) {
-			return ''
-		}
+		if (typeof filename !== 'string') return '';
+		const index = filename.lastIndexOf('.');
+		if (index === -1) return '';
+		const ext = filename.slice(index);
+		// 不安全的后缀不加入对象 key，附件的原始显示名仍由邮件记录保存。
+		return safeExtension.test(ext) ? ext : '';
 	},
 
 	async getBuffHash(buff) {

@@ -20,10 +20,10 @@ export interface WebsiteConfig {
   trashRetentionDays?: number
   register: number
   title: string
-  manyEmail: number
-  addEmail: number
-  autoRefresh: number
-  send: number
+  manyEmail?: number
+  addEmail?: number
+  autoRefresh?: number
+  send?: number
   domainList: string[]
   regKey: number
   minEmailPrefix?: number

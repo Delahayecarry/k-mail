@@ -30,6 +30,15 @@ function checkAccount(user) {
 	if (user.status !== userConst.status.NORMAL) throw new BizError(t('isBanUser'));
 }
 
+async function verifyLoginPassword(user, password) {
+	const active = user?.isDel === isDel.NORMAL && user.status === userConst.status.NORMAL;
+	if (active && await cryptoUtils.verifyPassword(password, user.salt, user.password)) return;
+
+	// 缺失、不可用的账号和旧版单轮摘要校验失败时，也执行一次当前的密码哈希，减少耗时差异。
+	if (!active || cryptoUtils.needsRehash(user.password)) await cryptoUtils.hashPassword(password);
+	throw new BizError(t('invalidCredentials'));
+}
+
 function webSession(c) {
 	const session = c.get('session');
 	if (!session || c.get('apiKeyScopes')) throw new BizError(t('unauthorized'), 403);
@@ -268,8 +277,10 @@ const loginService = {
 	},
 
 	async login(c, params) {
-		const { email, password, token } = params;
-		if (!email || !password) throw new BizError(t('emailAndPwdEmpty'));
+		const { email, password, token } = params ?? {};
+		if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
+			throw new BizError(t('invalidCredentials'), 400);
+		}
 		if ((await settingService.loginPolicy(c)).passwordLogin !== 0) {
 			throw new BizError(t('passwordLoginDisabled'), 403);
 		}
@@ -282,10 +293,7 @@ const loginService = {
 		}
 
 		const userRow = await userService.selectByEmailIncludeDel(c, email);
-		checkAccount(userRow);
-		if (!await cryptoUtils.verifyPassword(password, userRow.salt, userRow.password)) {
-			throw new BizError(t('IncorrectPwd'));
-		}
+		await verifyLoginPassword(userRow, password);
 		await securityRateLimit.loginSuccess(c, email);
 		await userService.upgradePasswordHash(c, userRow, password);
 		return this.issueSession(c, userRow);
@@ -307,8 +315,8 @@ const loginService = {
 		const existing = previous?.user?.email === userRow.email ? previous : null;
 		const tokens = existing?.tokens.slice(-10) ?? [];
 		tokens.push(uuid);
-		// 登录方式共用原会话和注销机制，密码摘要及盐不写入会话。
-		const { password, salt, ...user } = userRow;
+		// 只缓存会话识别所需的身份，新增的用户字段不得自动进入 KV。
+		const user = { userId: userRow.userId, email: userRow.email };
 		const loginAt = new Date().toISOString();
 		const agent = await userService.updateUserInfo(c, userRow.userId);
 		const sessions = { ...existing?.sessions, [uuid]: { ...agent, ip: reqUtils.sessionIp(c), loginAt } };

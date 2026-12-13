@@ -3,7 +3,7 @@ import loginService from '../service/login-service';
 import result from '../model/result';
 
 app.post('/login', async (c) => {
-	const token = await loginService.login(c, await c.req.json());
+	const token = await loginService.login(c, await c.req.json().catch(() => null));
 	return c.json(result.ok({ token: token }));
 });
 

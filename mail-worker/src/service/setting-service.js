@@ -3,7 +3,7 @@ import { and, sql } from 'drizzle-orm';
 import setting from '../entity/setting';
 import orm from '../entity/orm';
 import {settingConst, verifyRecordType} from '../const/entity-const';
-import fileUtils from '../utils/file-utils';
+import fileUtils, { isDeletableObjectKey } from '../utils/file-utils';
 import r2Service from './r2-service';
 import constant from '../const/constant';
 import BizError from '../error/biz-error';
@@ -159,7 +159,9 @@ function parseEnvDomains(raw) {
 	return Array.isArray(list) ? list.map(normalizeDomain).filter(Boolean) : [];
 }
 
-const maskKey = key => (key ? `${key.slice(0, 6)}******` : '');
+const masked = '******';
+const editableSecrets = ['webhookSecret', ...providers.map(p => p + 'ClientSecret')];
+const tokenFields = ['secretKey', 's3AccessKey', 's3SecretKey', 'tgBotToken'];
 
 /** 邮箱域名 = 部署变量 domain + 后台添加的域名 + 已启用的收信子服务器的域名 */
 function mergeDomains(c, setting) {
@@ -260,21 +262,19 @@ const settingService = {
 	},
 
 	async getBase(c) {
-		const [settingRow, recordList] = await Promise.all([
+		const [stored, recordList] = await Promise.all([
 			this.query(c),
 			verifyRecordService.selectListByIP(c)
 		]);
 
-		settingRow.secretKey = settingRow.secretKey ? `${settingRow.secretKey.slice(0, 6)}******` : null;
-
-		Object.keys(settingRow.resendTokens).forEach(key => {
-			settingRow.resendTokens[key] = `${settingRow.resendTokens[key].slice(0, 12)}******`;
-		});
-
-		settingRow.s3AccessKey = settingRow.s3AccessKey ? `${settingRow.s3AccessKey.slice(0, 12)}******` : null;
-		settingRow.s3SecretKey = settingRow.s3SecretKey ? `${settingRow.s3SecretKey.slice(0, 12)}******` : null;
-		settingRow.tgBotToken = settingRow.tgBotToken ? `${settingRow.tgBotToken.slice(0, 20)}******` : null;
-		settingRow.translateProviders = settingRow.translateProviders.map(item => ({ ...item, apiKey: maskKey(item.apiKey) }));
+		// 管理界面只需知道是否已配置。脱敏副本不能覆盖当前请求的实际配置。
+		const settingRow = { ...stored };
+		for (const key of editableSecrets) settingRow[key] = stored[key] ? masked : '';
+		for (const key of tokenFields) {
+			settingRow[key] = stored[key] ? masked : null;
+		}
+		settingRow.resendTokens = Object.fromEntries(Object.keys(stored.resendTokens ?? {}).map(domain => [domain, masked]));
+		settingRow.translateProviders = stored.translateProviders.map(item => ({ ...item, apiKey: item.apiKey ? masked : '' }));
 		settingRow.hasR2 = !!c.env.r2
 		settingRow.hasCfEmail = !!c.env.email
 		settingRow.hasAi = !!c.env.ai
@@ -333,6 +333,15 @@ const settingService = {
 			await orm(c).update(setting).set({ loginDomains }).run();
 			return this.refresh(c);
 		}
+		// 部分表单会回传占位符。只有明确输入新值或清空时才更新密钥。
+		for (const key of [...editableSecrets, ...tokenFields]) {
+			if (params[key] === masked) delete params[key];
+		}
+		if (params.resendTokens) {
+			params.resendTokens = Object.fromEntries(Object.entries(params.resendTokens).filter(([, value]) => value !== masked));
+			if (!Object.keys(params.resendTokens).length) delete params.resendTokens;
+		}
+		if (!Object.keys(params).length) return;
 		const checks = await loginChecks(c, params);
 		delete params.proof;
 		if (Object.hasOwn(params, 'trashRetentionDays')) {
@@ -395,17 +404,12 @@ const settingService = {
 		const { background } = await this.query(c);
 		if (!background) return
 
-		if (background.startsWith('http')) {
-			await orm(c).update(setting).set({ background: '' }).run();
-			await this.refresh(c)
-			return;
+		// 外部链接和非标准历史值只清除引用，不将设置内容直接作为存储删除指令。
+		if (isDeletableObjectKey(background) && background.startsWith(constant.BACKGROUND_PREFIX)) {
+			await r2Service.delete(c, background);
 		}
-
-		if (background) {
-			await r2Service.delete(c,background)
-			await orm(c).update(setting).set({ background: '' }).run();
-			await this.refresh(c)
-		}
+		await orm(c).update(setting).set({ background: '' }).run();
+		await this.refresh(c);
 	},
 
 	async setBackground(c, params) {
@@ -447,33 +451,26 @@ const settingService = {
 
 		const settingRow = await this.getBase(c);
 		const loginDomains = visibleLoginDomains(settingRow);
-		const restricted = settingRow.loginDomain === 1 || settingRow.loginDomains != null;
-		const sessionUser = restricted && await getSessionUser(c.env, c.req.header(constant.TOKEN_HEADER));
+		const sessionUser = await getSessionUser(c.env, c.req?.header?.(constant.TOKEN_HEADER));
+		const needsTurnstile = [settingRow.loginVerify, settingRow.registerVerify,
+			sessionUser && settingRow.addEmailVerify].some(mode => mode === 0 || mode === 2);
 
-		return {
+		// 匿名访问只提供登录、注册和公告的展示信息，域名沿用登录页可见范围。
+		const config = {
 			register: settingRow.register,
 			title: settingRow.title || 'K-Mail',
-			manyEmail: settingRow.manyEmail,
-			addEmail: settingRow.addEmail,
-			autoRefresh: settingRow.autoRefresh,
-			trashRetentionDays: settingRow.trashRetentionDays,
-			addEmailVerify: settingRow.addEmailVerify,
 			registerVerify: settingRow.registerVerify,
 			loginVerify: settingRow.loginVerify,
 			passkeyLogin: settingRow.passkeyLogin,
-			passkeyRegister: settingRow.passkeyRegister,
-			passkeyMax: settingRow.passkeyMax,
 			passwordLogin: settingRow.passwordLogin,
-			send: settingRow.send,
 			r2Domain: settingRow.r2Domain,
-			siteKey: settingRow.siteKey,
+			siteKey: needsTurnstile ? settingRow.siteKey : null,
 			background: settingRow.background,
 			loginOpacity: settingRow.loginOpacity,
-			domainList: sessionUser ? settingRow.domainList : loginDomains,
+			domainList: loginDomains,
 			loginDomains,
 			regKey: settingRow.regKey,
 			regVerifyOpen: settingRow.regVerifyOpen,
-			addVerifyOpen: settingRow.addVerifyOpen,
 			loginVerifyOpen: settingRow.loginVerifyOpen,
 			noticeTitle: settingRow.noticeTitle,
 			noticeContent: settingRow.noticeContent,
@@ -484,14 +481,28 @@ const settingService = {
 			noticeOffset: settingRow.noticeOffset,
 			notice: settingRow.notice,
 			loginDomain: settingRow.loginDomain,
-			linuxdoClientId: settingRow.linuxdoClientId,
+			linuxdoClientId: settingRow.linuxdoSwitch === 0 ? settingRow.linuxdoClientId : '',
 			linuxdoSwitch: settingRow.linuxdoSwitch,
-			githubClientId: settingRow.githubClientId,
+			githubClientId: settingRow.githubSwitch === 0 ? settingRow.githubClientId : '',
 			githubSwitch: settingRow.githubSwitch,
-			googleClientId: settingRow.googleClientId,
+			googleClientId: settingRow.googleSwitch === 0 ? settingRow.googleClientId : '',
 			googleSwitch: settingRow.googleSwitch,
 			minEmailPrefix: settingRow.minEmailPrefix,
-			projectLink: settingRow.projectLink,
+			projectLink: settingRow.projectLink
+		};
+		if (!sessionUser) return config;
+		return {
+			...config,
+			domainList: settingRow.domainList,
+			manyEmail: settingRow.manyEmail,
+			addEmail: settingRow.addEmail,
+			autoRefresh: settingRow.autoRefresh,
+			trashRetentionDays: settingRow.trashRetentionDays,
+			addEmailVerify: settingRow.addEmailVerify,
+			addVerifyOpen: settingRow.addVerifyOpen,
+			passkeyRegister: settingRow.passkeyRegister,
+			passkeyMax: settingRow.passkeyMax,
+			send: settingRow.send,
 			translate: translateAvailable(c.env, settingRow)
 		};
 	},
