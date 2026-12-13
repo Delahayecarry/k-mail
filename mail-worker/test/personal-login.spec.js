@@ -5,6 +5,7 @@ import { dbInit } from '../src/init/init';
 import kvConst from '../src/const/kv-const';
 import cryptoUtils from '../src/utils/crypto-utils';
 import jwtUtils from '../src/utils/jwt-utils';
+import { getSessionUser } from '../src/security/user-context';
 import userService from '../src/service/user-service';
 import { authenticator, localD1, origin } from './passkey-fixture';
 
@@ -90,7 +91,10 @@ it('登录设备将当前会话置顶，其余按登录倒序展示设备和可�
 	expect(phone.code).toBe(200);
 	expect((await login({ 'X-Forwarded-For': '192.0.2.10' })).code).toBe(200);
 	const { data } = await call('/my/sessions', undefined, session, 'GET', { 'CF-Connecting-IP': '192.0.2.11' });
-	const missing = { current: false, device: '', os: '', browser: '', ip: '', loginAt: expect.any(String), legacy: false };
+	const missing = {
+		sessionId: expect.stringMatching(/^[a-f0-9]{64}$/), current: false, legacy: false,
+		device: '', os: '', browser: '', ip: '', loginAt: expect.any(String),
+	};
 	expect(data).toEqual([
 		{ ...missing, current: true },
 		missing,
@@ -103,11 +107,58 @@ it('登录设备将当前会话置顶，其余按登录倒序展示设备和可�
 	expect((await call('/my/sessions', undefined, phone.data.token)).data[0]).toEqual({ ...data[2], current: true });
 });
 
+it('只能退出指定的其他会话，回写旧 KV 也不能恢复其 HTTP、实时连接和可选登录态', async () => {
+	const path = '/my/sessions/revoke';
+	const revoke = sessionIds => call(path, { sessionIds }, session);
+	const login = async () => (await call('/login', { email, password })).data.token;
+	const target = await login();
+	const kept = await login();
+	const list = async () => (await call('/my/sessions', undefined, session)).data;
+	const [current, other, removed] = await list();
+	const id = removed.sessionId;
+	expect((await call(path, { sessionIds: [id] })).code).toBe(401);
+	for (const invalid of [undefined, [], id, ['invalid'], [id, id], [id, current.sessionId]]) {
+		expect((await revoke(invalid)).code).toBe(400);
+	}
+	expect((await revoke([id, '0'.repeat(64)])).code).toBe(409);
+	expect((await getSessionUser(env, target)).userId).toBe(1);
+
+	const key = kvConst.AUTH_INFO + 1;
+	const stale = await env.kv.get(key);
+	expect(await revoke([id])).toMatchObject({ code: 200, data: [current, other] });
+	await expectStoredSessions(2);
+	// 模拟另一个请求用撤销前的会话列表完成跨日续期。
+	await env.kv.put(key, JSON.stringify(stale));
+	expect((await call('/my/passkey/list', undefined, target)).code).toBe(401);
+	expect(await getSessionUser(env, target)).toBeNull();
+	expect(await list()).toEqual([current, other]);
+	expect((await revoke([other.sessionId, id])).code).toBe(409);
+	expect((await call('/my/sessions', undefined, kept)).code).toBe(200);
+});
+
 it('达到会话上限时淘汰最早登录及其设备记录', async () => {
 	await bind();
 	for (let i = 0; i < 11; i++) expect((await signIn()).code).toBe(200);
 	await expectStoredSessions(11);
 	expect((await call('/my/sessions', undefined, session)).code).toBe(401);
+});
+
+it('退出时 KV 写入失败也不能继续使用旧凭证，跨日续期会移除残留记录', async () => {
+	const other = (await call('/login', { email, password })).data.token;
+	const key = kvConst.AUTH_INFO + 1;
+	const list = () => call('/my/sessions', undefined, session);
+	const before = (await list()).data;
+	const put = vi.spyOn(env.kv, 'put').mockRejectedValueOnce(new Error('KV unavailable'));
+	expect((await call('/logout', undefined, other, 'DELETE')).code).toBe(200);
+	put.mockRestore();
+	const stale = await env.kv.get(key);
+	expect(stale.tokens).toHaveLength(2);
+	expect((await call('/my/sessions', undefined, other)).code).toBe(401);
+	expect(await getSessionUser(env, other)).toBeNull();
+	stale.refreshTime = '2000-01-01T00:00:00Z';
+	await env.kv.put(key, JSON.stringify(stale));
+	expect((await list()).data).toEqual([before[0]]);
+	await expectStoredSessions(1);
 });
 
 it('匿名登录只按凭证归属建立会话，访问个人接口和退出均沿用原有会话流程', async () => {

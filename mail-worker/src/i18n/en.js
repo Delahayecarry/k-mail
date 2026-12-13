@@ -133,6 +133,8 @@ const en = {
 	emptyBotToken: 'Please verify that you are human',
 	botVerifyFail: 'Bot verification failed, please try again',
 	authExpired: 'Authentication has expired. Please sign in again',
+	invalidSessionSelection: 'Choose other sessions to sign out.',
+	sessionChanged: 'Sessions have changed. Refresh and try again.',
 	unauthorized: 'Unauthorized',
 	bannedSend: 'You can only send emails to internal mailboxes',
 	onlyInternalSend: 'Your current role allows sending internal emails only',

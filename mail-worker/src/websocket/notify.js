@@ -1,5 +1,21 @@
 // 全部邮件页共用的 Durable Object 名；个人收件箱用 userId。
 export const ALL_EMAIL_HUB = 'all-email';
+export const SESSION_HEADER = 'X-Mail-Session';
+export const CLOSE_REVOKED = 4403;
+export const sessionTag = (userId, id) => `${userId}:${id}`;
+
+// 两个通道独立清理。撤销已生效，即使某个 hub 不可用也不应导致登出失败。
+export async function disconnectSessions(env, userId, sessionIds) {
+	if (!env?.ws || !sessionIds.length) return;
+	const tags = sessionIds.map(id => sessionTag(userId, id));
+	await Promise.all([String(userId), ALL_EMAIL_HUB].map(async name => {
+		try {
+			await env.ws.getByName(name).disconnectSessions(tags);
+		} catch {
+			console.warn('Unable to disconnect signed-out WebSockets');
+		}
+	}));
+}
 
 // 新邮件入库后推送：有 userId 则通知该用户收件箱；始终通知全部邮件通道。
 // 无人收件时 userId 为 0，没有个人收件箱，只推全部邮件。

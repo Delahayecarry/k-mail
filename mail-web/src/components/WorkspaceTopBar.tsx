@@ -373,7 +373,7 @@ export function WorkspaceTopBar({
           </DropdownContent>
         </Dropdown>
         <LoginSessionsModal open={sessionsOpen} onOpenChange={setSessionsOpen} lang={lang}
-          onOpenSecurity={() => onOpenAccountTab('profile')} />
+          onLogout={onLogout} onOpenSecurity={() => onOpenAccountTab('profile')} />
       </div>
     </header>
   )

@@ -1,8 +1,9 @@
+import { handleSessionClose } from '@/lib/api'
+
 // 全部邮件共享 hub（scope=all-email）的 WebSocket 客户端。
 // 推送到达时回调 onMessage；断线后指数退避重连，重连成功回调 onReconnect 用于补拉。
 const HEARTBEAT_MS = 25_000
 const RECONNECT_MAX_MS = 30_000
-const CLOSE_UNAUTHORIZED = 4401
 
 export interface AllEmailRealtimeOptions {
   onMessage: () => void
@@ -21,9 +22,7 @@ export function createAllEmailRealtime() {
   let connected = false
   let opts: AllEmailRealtimeOptions | null = null
 
-  function getWsUrl() {
-    const token = localStorage.getItem('token') || ''
-    if (!token) return ''
+  function getWsUrl(token: string) {
     const base = import.meta.env.VITE_BASE_URL || '/api'
     const httpUrl = new URL(base, window.location.origin)
     const protocol = httpUrl.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -66,13 +65,13 @@ export function createAllEmailRealtime() {
   function connect() {
     if (stopped || authRejected) return
     if (socket && socket.readyState !== WebSocket.CLOSED) return
-    const url = getWsUrl()
-    if (!url) return
+    const token = localStorage.getItem('token')
+    if (!token) return
     clearReconnect()
 
     let ws: WebSocket
     try {
-      ws = new WebSocket(url)
+      ws = new WebSocket(getWsUrl(token))
     } catch {
       scheduleReconnect()
       return
@@ -98,6 +97,10 @@ export function createAllEmailRealtime() {
       } catch {
         return
       }
+      if (payload?.type === 'session_revoked') {
+        handleSessionClose(4403, token)
+        return
+      }
       if (payload?.type === 'error') {
         authRejected = true
         clearHeartbeat()
@@ -113,7 +116,7 @@ export function createAllEmailRealtime() {
       clearHeartbeat()
       if (socket === ws) socket = null
       setConnected(false)
-      if (e.code === CLOSE_UNAUTHORIZED || authRejected) {
+      if (handleSessionClose(e.code, token) || authRejected) {
         authRejected = true
         return
       }

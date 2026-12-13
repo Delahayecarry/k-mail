@@ -194,7 +194,8 @@ it('只有站长登录会话可管理，完整授权也不能签发密钥、修�
 		}
 	}
 	for (const [method, path] of [
-		['GET', '/my/sessions'], ['PUT', '/my/resetPassword'], ['POST', '/account/random'], ['GET', '/email/detail'],
+		['GET', '/my/sessions'], ['POST', '/my/sessions/revoke'], ['PUT', '/my/resetPassword'],
+		['POST', '/account/random'], ['GET', '/email/detail'],
 		['GET', '/my/passkey/list'], ['POST', '/my/passkey/options'], ['POST', '/my/passkey/register'],
 		['POST', '/my/passkey/enable'], ['POST', '/my/passkey/migrate'], ['POST', '/my/passkey/remove'],
 		['GET', '/setting/query'], ['GET', '/user/allAccount'], ['POST', '/public/emailList'],
@@ -248,6 +249,29 @@ it('新登录保留原会话，访问旧会话前无法推测设备信息', asyn
 		{ current: false, legacy: true, ip: '', os: '', browser: '', device: '', loginAt: null },
 	]);
 	expect((await call(owner, '/my/sessions')).data).toContainEqual({ ...data[0], current: false });
+});
+
+it('批量退出只处理确认时选中的本人旧会话，包含未识别会话，保留后来的登录', async () => {
+	const phone = await session(1, env.admin);
+	const unknown = await session(1, env.admin);
+	await app.request(origin + '/my/sessions', {
+		headers: { Authorization: phone, 'CF-Connecting-IP': '192.0.2.42' },
+	}, env);
+	const read = auth => call(auth, '/my/sessions');
+	const remove = sessionIds => call(owner, '/my/sessions/revoke', 'POST', { sessionIds });
+	const [current, pending, recorded] = (await read(owner)).data;
+	const foreign = (await read(member)).data[0];
+	expect(pending.observedAt).toBeUndefined();
+	expect(recorded.ip).toBe('192.0.2.42');
+	expect((await remove([recorded.sessionId, foreign.sessionId])).code).toBe(409);
+	expect((await read(member)).code).toBe(200);
+	const later = await session(1, env.admin);
+	const result = await remove([recorded.sessionId, pending.sessionId]);
+	expect(result.code).toBe(200);
+	expect(result.data.map(row => row.sessionId)).toEqual([current.sessionId, (await read(later)).data[0].sessionId]);
+	expect((await read(phone)).code).toBe(401);
+	expect((await read(unknown)).code).toBe(401);
+	expect(db.prepare('SELECT 1 FROM legacy_session_device WHERE ip = ?').get(recorded.ip)).toBeUndefined();
 });
 
 it('旧会话并发补录互不覆盖，过期信息不可见，禁用账号清除剩余记录', async () => {

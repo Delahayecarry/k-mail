@@ -1,8 +1,7 @@
 import BizError from '../error/biz-error';
 import constant from '../const/constant';
-import jwtUtils from '../utils/jwt-utils';
 import KvConst from '../const/kv-const';
-import userContext from './user-context';
+import userContext, { getVerifiedSession } from './user-context';
 import dayjs from 'dayjs';
 import userService from '../service/user-service';
 import permService from '../service/perm-service';
@@ -143,22 +142,9 @@ app.use('*', async (c, next) => {
 	}
 
 
-	const result = credential && await jwtUtils.verifyToken(c, credential);
-
-	if (!result || result.gen !== constant.AUTH_GEN) {
-		throw new BizError(t('authExpired'), 401);
-	}
-
-	const { userId, token } = result;
-	const authInfo = await c.env.kv.get(KvConst.AUTH_INFO + userId, { type: 'json' });
-
-	if (!authInfo) {
-		throw new BizError(t('authExpired'), 401);
-	}
-
-	if (!authInfo.tokens.includes(token)) {
-		throw new BizError(t('authExpired'), 401);
-	}
+	const session = await getVerifiedSession(c.env, credential);
+	if (!session) throw new BizError(t('authExpired'), 401);
+	const { authInfo } = session;
 
 	const permIndex = requirePerms.findIndex(item => {
 		return path.startsWith(item);
@@ -183,14 +169,14 @@ app.use('*', async (c, next) => {
 	const refreshTime = dayjs(authInfo.refreshTime).startOf('day');
 	const nowTime = dayjs().startOf('day')
 
-	if (!nowTime.isSame(refreshTime)) {
+	if (!nowTime.isSame(refreshTime) && path !== '/logout' && path !== '/my/sessions/revoke') {
 		authInfo.refreshTime = dayjs().toISOString();
 		await userService.updateUserInfo(c, authInfo.user.userId);
-		await userContext.saveAuthInfo(c, userId, authInfo);
+		await userContext.saveAuthInfo(c, authInfo.user.userId, authInfo);
 	}
 
 	c.set('user',authInfo.user)
-	c.set('session', { token, iat: result.iat, authInfo });
+	c.set('session', session);
 
 	return await next();
 });

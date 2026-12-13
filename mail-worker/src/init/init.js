@@ -9,6 +9,7 @@ import apiKeyService from '../service/api-key-service';
 import userPasskeys from '../service/user-passkey-service';
 import userAppearance from '../service/user-appearance-service';
 import legacySessions from '../service/legacy-session-service';
+import { ensureRevocations } from '../security/session-revocation';
 import codeBackfillService from '../service/code-backfill-service';
 import translateCacheService from '../service/translate-cache-service';
 import userTelegramService from '../service/user-telegram-service';
@@ -55,6 +56,7 @@ const dbInit = {
 		await userPasskeys.ensure(c);
 		await userAppearance.ensure(c);
 		await legacySessions.ensure(c);
+		await ensureRevocations(c.env);
 		await securityRateLimit.ensure(c);
 		// 历史收件补算验证码：部署时先跑一部分，剩下的交给定时任务
 		try {

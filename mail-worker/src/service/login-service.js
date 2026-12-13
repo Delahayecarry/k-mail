@@ -7,6 +7,9 @@ import { v4 as uuidv4 } from 'uuid';
 import KvConst from '../const/kv-const';
 import constant from '../const/constant';
 import userContext from '../security/user-context';
+import { activeSessions, recordRevocations } from '../security/session-revocation';
+import { sessionId } from '../security/session-id';
+import { disconnectSessions } from '../websocket/notify';
 import verifyUtils from '../utils/verify-utils';
 import accountService from './account-service';
 import settingService from './setting-service';
@@ -25,6 +28,38 @@ function checkAccount(user) {
 	if (!user) throw new BizError(t('notExistUser'));
 	if (user.isDel !== isDel.NORMAL) throw new BizError(t('isDelUser'));
 	if (user.status !== userConst.status.NORMAL) throw new BizError(t('isBanUser'));
+}
+
+function webSession(c) {
+	const session = c.get('session');
+	if (!session || c.get('apiKeyScopes')) throw new BizError(t('unauthorized'), 403);
+	return session;
+}
+
+async function endSessions(c, session, ids) {
+	const { user, token, authInfo } = session;
+	const { userId } = user;
+	const active = await activeSessions(c.env, userId, authInfo.tokens);
+	if (!active.has(token)) throw new BizError(t('authExpired'), 401);
+	const targets = [...active].filter(([, id]) => ids.includes(id)).map(([key]) => key);
+	if (targets.length !== ids.length || !await recordRevocations(c.env, user, active.get(token), ids)) {
+		throw new BizError(t('sessionChanged'), 409);
+	}
+
+	// 撤销已落库。清理前重读 KV，避免拿请求开始时的旧列表覆盖后来登录的设备。
+	async function pruneSessions() {
+		const latest = await c.env.kv.get(KvConst.AUTH_INFO + userId, { type: 'json' });
+		if (latest?.user?.userId !== userId || latest.user.email !== user.email) return;
+		session.authInfo = latest;
+		latest.tokens = latest.tokens.filter(item => !targets.includes(item));
+		await userContext.saveAuthInfo(c, userId, latest);
+	}
+	await Promise.all([
+		disconnectSessions(c.env, userId, ids),
+		legacySessions.remove(c, userId, targets.filter(item => !authInfo.sessions?.[item])),
+		// D1 已生效，KV 短暂限流时，下次登录或续期也会过滤撤销记录。
+		pruneSessions().catch(() => console.warn('Unable to prune revoked KV sessions')),
+	]);
 }
 
 const loginService = {
@@ -284,21 +319,23 @@ const loginService = {
 	},
 
 	async listSessions(c) {
-		const session = c.get('session');
-		if (!session || c.get('apiKeyScopes')) throw new BizError(t('unauthorized'), 403);
-		const { token, authInfo, iat } = session;
+		const { token, authInfo, iat } = webSession(c);
 		const user = await userService.selectById(c, authInfo.user.userId);
 		if (user?.status !== userConst.status.NORMAL || user.email !== authInfo.user.email) {
 			throw new BizError(t('authExpired'), 401);
 		}
 
-		const visits = await legacySessions.list(c, authInfo);
-		const others = authInfo.tokens.filter(item => item !== token).reverse();
+		const active = await activeSessions(c.env, user.userId, authInfo.tokens);
+		if (!active.has(token)) throw new BizError(t('authExpired'), 401);
+		const tokens = [...active.keys()];
+		const visits = await legacySessions.list(c, { ...authInfo, tokens });
+		const others = tokens.filter(item => item !== token).reverse();
 		return [token, ...others].map(item => {
 			const login = authInfo.sessions?.[item];
 			const visit = visits.get(item);
 			const details = login ?? visit;
 			return {
+				sessionId: active.get(item),
 				current: item === token, legacy: !login,
 				device: details?.device || '', browser: details?.browser || '', os: details?.os || '',
 				ip: item === token && !login ? reqUtils.sessionIp(c) : details?.ip || '',
@@ -308,13 +345,22 @@ const loginService = {
 		});
 	},
 
-	async logout(c, userId) {
-		const token = userContext.getToken(c);
-		const authInfo = await c.env.kv.get(KvConst.AUTH_INFO + userId, { type: 'json' });
-		if (!authInfo?.tokens.includes(token)) return;
-		authInfo.tokens = authInfo.tokens.filter(item => item !== token);
-		await userContext.saveAuthInfo(c, userId, authInfo);
-		if (!authInfo.sessions?.[token]) await legacySessions.remove(c, userId, [token]);
+	async revokeSessions(c, input) {
+		const session = webSession(c);
+		const ids = input?.sessionIds;
+		// 只撤销用户确认的具体目标，确认期间的新登录不受影响。退出自己使用原 /logout。
+		if (!Array.isArray(ids) || !ids.length || ids.length > 10 ||
+			ids.some(id => typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) ||
+			new Set(ids).size !== ids.length || ids.includes(await sessionId(session.token))) {
+			throw new BizError(t('invalidSessionSelection'), 400);
+		}
+		await endSessions(c, session, ids);
+		return this.listSessions(c);
+	},
+
+	async logout(c) {
+		const session = webSession(c);
+		await endSessions(c, session, [await sessionId(session.token)]);
 	}
 
 };

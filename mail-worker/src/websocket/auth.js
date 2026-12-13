@@ -1,7 +1,7 @@
 import permService from '../service/perm-service';
 import { isLocalHostname } from '../security/response-headers';
 
-export { getSessionUser as getWsUser } from '../security/user-context';
+export { getVerifiedSession as getWsSession, getSessionUser as getWsUser } from '../security/user-context';
 
 // 全部邮件通道：管理员或具备 all-email:query 的用户才能订阅。
 export async function canWatchAllEmail(env, user) {

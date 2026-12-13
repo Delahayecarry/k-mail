@@ -1,9 +1,11 @@
 import JwtUtils from '../utils/jwt-utils';
 import constant from '../const/constant';
 import KvConst from '../const/kv-const';
+import { activeSessions, isRevoked } from './session-revocation';
+import { sessionId } from './session-id';
 
 // 可选登录态的入口同样检查会话是否仍在 KV 中，避免已退出或失效的 JWT 获得登录后配置。
-export async function getSessionUser(env, token) {
+export async function getVerifiedSession(env, token) {
 	if (!token) {
 		return null;
 	}
@@ -19,11 +21,16 @@ export async function getSessionUser(env, token) {
 	}
 
 	const authInfo = await env.kv.get(KvConst.AUTH_INFO + userId, { type: 'json' });
-	if (!authInfo?.tokens?.includes(sessionToken)) {
+	if (authInfo?.user?.userId !== userId || !authInfo.tokens?.includes(sessionToken)
+		|| await isRevoked(env, userId, await sessionId(sessionToken))) {
 		return null;
 	}
 
-	return authInfo.user;
+	return { user: authInfo.user, token: sessionToken, iat: result.iat, authInfo };
+}
+
+export async function getSessionUser(env, token) {
+	return (await getVerifiedSession(env, token))?.user ?? null;
 }
 
 const userContext = {
@@ -39,14 +46,16 @@ const userContext = {
 		return c.get('session')?.token;
 	},
 
-	// tokens 仍是唯一的有效会话列表。裁剪、注销、改密时一并丢弃失效会话的设备和 IP。
-	saveAuthInfo(c, userId, authInfo) {
+	// 裁剪、注销、改密时一并丢弃失效会话的设备和 IP。
+	async saveAuthInfo(c, userId, authInfo) {
+		const active = await activeSessions(c.env, userId, authInfo.tokens);
+		const tokens = [...active.keys()];
 		const sessions = {};
-		for (const token of authInfo.tokens) {
+		for (const token of tokens) {
 			const details = authInfo.sessions?.[token];
 			if (details) sessions[token] = details;
 		}
-		return c.env.kv.put(KvConst.AUTH_INFO + userId, JSON.stringify({ ...authInfo, sessions }), {
+		return c.env.kv.put(KvConst.AUTH_INFO + userId, JSON.stringify({ ...authInfo, tokens, sessions }), {
 			expirationTtl: constant.TOKEN_EXPIRE
 		});
 	},

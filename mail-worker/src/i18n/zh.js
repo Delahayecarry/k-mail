@@ -133,6 +133,8 @@ const zh = {
 	emptyBotToken: '需要进行人机验证',
 	botVerifyFail: '人机验证失败,请重试',
 	authExpired: '身份认证失效,请重新登录',
+	invalidSessionSelection: '请选择要退出的其他登录会话',
+	sessionChanged: '登录会话已变更，请刷新后重试',
 	unauthorized: '权限不足',
 	bannedSend: '你没有邮件发送权限',
 	onlyInternalSend: '权限不足，只能给站内邮箱发件',

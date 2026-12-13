@@ -1,6 +1,7 @@
+import { handleSessionClose } from './api'
+
 const HEARTBEAT_MS = 25_000
 const RECONNECT_MAX_MS = 30_000
-const CLOSE_UNAUTHORIZED = 4401
 
 export interface RealtimeOptions {
   enabled: boolean
@@ -18,9 +19,7 @@ export function createRealtimeClient() {
   let opened = false
   let opts: RealtimeOptions | null = null
 
-  function getWsUrl() {
-    const token = localStorage.getItem('token') || ''
-    if (!token) return ''
+  function getWsUrl(token: string) {
     const base = import.meta.env.VITE_BASE_URL || '/api'
     const httpUrl = new URL(base, window.location.origin)
     const protocol = httpUrl.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -42,12 +41,12 @@ export function createRealtimeClient() {
 
   function connect() {
     if (stopped || !opts?.enabled) return
-    const url = getWsUrl()
-    if (!url) return
+    const token = localStorage.getItem('token')
+    if (!token) return
     if (socket && socket.readyState !== WebSocket.CLOSED) return
 
     try {
-      const ws = new WebSocket(url)
+      const ws = new WebSocket(getWsUrl(token))
       socket = ws
 
       ws.onopen = () => {
@@ -62,7 +61,12 @@ export function createRealtimeClient() {
           lastSeen = Date.now()
           if (e.data === 'pong') return
           try {
-            opts?.onMail(JSON.parse(e.data))
+            const event = JSON.parse(e.data)
+            if (event?.type === 'session_revoked') {
+              handleSessionClose(4403, token)
+              return
+            }
+            if (event?.type !== 'error') opts?.onMail(event)
           } catch {
             opts?.onMail({})
           }
@@ -82,7 +86,11 @@ export function createRealtimeClient() {
         if (socket !== ws) return
         clearTimers()
         opts?.onStatusChange?.(false)
-        if (stopped || e.code === CLOSE_UNAUTHORIZED) return
+        if (stopped) return
+        if (handleSessionClose(e.code, token)) {
+          stopped = true
+          return
+        }
         const delay = Math.min(1000 * Math.pow(2, attempt) + Math.random() * 500, RECONNECT_MAX_MS)
         attempt += 1
         reconnectTimer = window.setTimeout(connect, delay)

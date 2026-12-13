@@ -71,6 +71,7 @@ export interface AccountItem {
 }
 
 export interface LoginSession {
+  sessionId: string
   current: boolean
   /** 旧会话只有访问时采集的设备和 IP，不能当作原始登录信息。 */
   legacy: boolean
@@ -243,6 +244,20 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
 }
 
+function expireSession(token: string, silent = false) {
+  if (!token || token !== localStorage.getItem('token')) return
+  localStorage.removeItem('token')
+  if (!silent) onUnauthorized?.()
+}
+
+// 只让建立连接时的凭据失效。握手拒绝也可能是通道权限变化，交给 HTTP 复核。
+export function handleSessionClose(code: number, token: string) {
+  if (code !== 4403 && code !== 4401) return false
+  if (code === 4403) expireSession(token)
+  else if (token && token === localStorage.getItem('token')) void api.getUserInfo().catch(() => {})
+  return true
+}
+
 async function request<T>(
   path: string,
   options: {
@@ -287,20 +302,14 @@ async function request<T>(
     signal: timeout && options.signal ? AbortSignal.any([options.signal, timeout]) : timeout || options.signal,
   })
 
-  function expireSession() {
-    if (token && token === localStorage.getItem('token')) {
-      localStorage.removeItem('token')
-      if (!silent) onUnauthorized?.()
-    }
-  }
   if (!resp.ok) {
-    if (resp.status === 401) expireSession()
+    if (resp.status === 401) expireSession(token, silent)
     throw new ApiError(`HTTP ${resp.status}`, resp.status)
   }
 
   const json = await resp.json()
   if (json.code === 401) {
-    expireSession()
+    expireSession(token, silent)
     throw new ApiError(json.message || 'Unauthorized', 401)
   }
 
@@ -329,6 +338,10 @@ export const api = {
   logout: () => request('/logout', { method: 'DELETE', silent: true }),
 
   listSessions: (signal: AbortSignal) => request<LoginSession[]>('/my/sessions', { signal, timeout: 15000 }),
+
+  revokeSessions: (sessionIds: string[]) => request<LoginSession[]>('/my/sessions/revoke', {
+    method: 'POST', body: { sessionIds }, timeout: 15000,
+  }),
 
   getUserInfo: () => request<UserInfo>('/my/loginUserInfo', { timeout: 15000 }),
 

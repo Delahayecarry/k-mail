@@ -28,6 +28,11 @@ app.get('/my/sessions', async (c) => {
 	return c.json(result.ok(await loginService.listSessions(c)));
 });
 
+app.post('/my/sessions/revoke', async (c) => {
+	const input = await c.req.json().catch(() => null);
+	return c.json(result.ok(await loginService.revokeSessions(c, input)));
+});
+
 app.put('/my/appearance', async (c) => {
 	const value = await c.req.json().catch(() => null);
 	return c.json(result.ok(await userAppearance.save(c, value, c.req.query('initial') === '1')));
