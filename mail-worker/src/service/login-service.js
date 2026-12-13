@@ -14,7 +14,7 @@ import cryptoUtils from '../utils/crypto-utils';
 import turnstileService from './turnstile-service';
 import roleService from './role-service';
 import regKeyService from './reg-key-service';
-import dayjs from 'dayjs';
+import reqUtils from '../utils/req-utils';
 import { toUtc } from '../utils/date-uitil';
 import { t } from '../i18n/i18n.js';
 import verifyRecordService from './verify-record-service';
@@ -24,6 +24,11 @@ function checkAccount(user) {
 	if (!user) throw new BizError(t('notExistUser'));
 	if (user.isDel !== isDel.NORMAL) throw new BizError(t('isDelUser'));
 	if (user.status !== userConst.status.NORMAL) throw new BizError(t('isBanUser'));
+}
+
+// 登录记录只取边缘节点提供的单个地址，不回退到客户端可填写的转发链。
+function sessionIp(c) {
+	return c.req.header('CF-Connecting-IP') || '';
 }
 
 const loginService = {
@@ -268,24 +273,48 @@ const loginService = {
 		const jwt = await JwtUtils.generateToken(c,{ userId: userRow.userId, token: uuid, gen: constant.AUTH_GEN });
 
 		const previous = await c.env.kv.get(KvConst.AUTH_INFO + userRow.userId, { type: 'json' });
-		const tokens = previous?.user?.email === userRow.email ? previous.tokens.slice(-10) : [];
+		const existing = previous?.user?.email === userRow.email ? previous : null;
+		const tokens = existing?.tokens.slice(-10) ?? [];
 		tokens.push(uuid);
 		// 登录方式共用原会话和注销机制，密码摘要及盐不写入会话。
 		const { password, salt, ...user } = userRow;
-		const authInfo = { tokens, user, refreshTime: dayjs().toISOString() };
-
-		await userService.updateUserInfo(c, userRow.userId);
-
-		await c.env.kv.put(KvConst.AUTH_INFO + userRow.userId, JSON.stringify(authInfo), { expirationTtl: constant.TOKEN_EXPIRE });
+		const loginAt = new Date().toISOString();
+		const agent = await userService.updateUserInfo(c, userRow.userId);
+		const sessions = { ...existing?.sessions, [uuid]: { ...agent, ip: sessionIp(c), loginAt } };
+		await userContext.saveAuthInfo(c, userRow.userId, { tokens, sessions, user, refreshTime: loginAt });
 		return jwt;
 	},
 
+	async listSessions(c) {
+		const session = c.get('session');
+		if (!session || c.get('apiKeyScopes')) throw new BizError(t('unauthorized'), 403);
+		const { token, iat, authInfo } = session;
+		const user = await userService.selectById(c, authInfo.user.userId);
+		if (user?.status !== userConst.status.NORMAL || user.email !== authInfo.user.email) {
+			throw new BizError(t('authExpired'), 401);
+		}
+
+		// 旧会话只有当前 JWT 提供签发时间。仅在当前行展示本次请求的设备和 IP，不回填登录记录。
+		const others = authInfo.tokens.filter(item => item !== token).reverse();
+		return [token, ...others].map(item => {
+			const current = item === token;
+			const saved = authInfo.sessions?.[item];
+			const agent = saved ?? (current ? reqUtils.getUserAgent(c) : null);
+			return {
+				current, legacy: !saved,
+				device: agent?.device || '', browser: agent?.browser || '', os: agent?.os || '',
+				ip: saved?.ip ?? (current ? sessionIp(c) : ''),
+				loginAt: saved?.loginAt ?? (current && iat ? new Date(iat * 1000).toISOString() : null)
+			};
+		});
+	},
+
 	async logout(c, userId) {
-		const token = await userContext.getToken(c);
+		const token = userContext.getToken(c);
 		const authInfo = await c.env.kv.get(KvConst.AUTH_INFO + userId, { type: 'json' });
-		const index = authInfo.tokens.findIndex(item => item === token);
-		authInfo.tokens.splice(index, 1);
-		await c.env.kv.put(KvConst.AUTH_INFO + userId, JSON.stringify(authInfo), { expirationTtl: constant.TOKEN_EXPIRE });
+		if (!authInfo?.tokens.includes(token)) return;
+		authInfo.tokens = authInfo.tokens.filter(item => item !== token);
+		await userContext.saveAuthInfo(c, userId, authInfo);
 	}
 
 };

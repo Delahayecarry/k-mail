@@ -70,6 +70,17 @@ export interface AccountItem {
   createTime?: string
 }
 
+export interface LoginSession {
+  current: boolean
+  /** 旧会话未保存登录信息，当前会话仅能提供本次请求的设备和 IP。 */
+  legacy: boolean
+  device: string
+  os: string
+  browser: string
+  ip: string
+  loginAt: string | null
+}
+
 export interface UserInfo {
   userId: number
   /** null 表示尚未保存，缺失表示当前无法读取。 */
@@ -315,6 +326,8 @@ export const api = {
     }),
 
   logout: () => request('/logout', { method: 'DELETE', silent: true }),
+
+  listSessions: (signal: AbortSignal) => request<LoginSession[]>('/my/sessions', { signal, timeout: 15000 }),
 
   getUserInfo: () => request<UserInfo>('/my/loginUserInfo', { timeout: 15000 }),
 

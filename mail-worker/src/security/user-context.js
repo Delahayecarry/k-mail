@@ -35,10 +35,20 @@ const userContext = {
 		return c.get('user');
 	},
 
-	async getToken(c) {
-		const jwt = c.req.header(constant.TOKEN_HEADER);
-		const result = await JwtUtils.verifyToken(c,jwt);
-		return result?.token;
+	getToken(c) {
+		return c.get('session')?.token;
+	},
+
+	// tokens 仍是唯一的有效会话列表。裁剪、注销、改密时一并丢弃失效会话的设备和 IP。
+	saveAuthInfo(c, userId, authInfo) {
+		const sessions = {};
+		for (const token of authInfo.tokens) {
+			const details = authInfo.sessions?.[token];
+			if (details) sessions[token] = details;
+		}
+		return c.env.kv.put(KvConst.AUTH_INFO + userId, JSON.stringify({ ...authInfo, sessions }), {
+			expirationTtl: constant.TOKEN_EXPIRE
+		});
 	},
 };
 export default userContext;

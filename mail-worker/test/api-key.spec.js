@@ -193,7 +193,7 @@ it('只有站长登录会话可管理，完整授权也不能签发密钥、修�
 		}
 	}
 	for (const [method, path] of [
-		['PUT', '/my/resetPassword'], ['POST', '/account/random'], ['GET', '/email/detail'],
+		['GET', '/my/sessions'], ['PUT', '/my/resetPassword'], ['POST', '/account/random'], ['GET', '/email/detail'],
 		['GET', '/my/passkey/list'], ['POST', '/my/passkey/options'], ['POST', '/my/passkey/register'],
 		['POST', '/my/passkey/enable'], ['POST', '/my/passkey/migrate'], ['POST', '/my/passkey/remove'],
 		['GET', '/setting/query'], ['GET', '/user/allAccount'], ['POST', '/public/emailList'],
@@ -203,6 +203,31 @@ it('只有站长登录会话可管理，完整授权也不能签发密钥、修�
 	expect((await call(owner, '/my/loginUserInfo')).data.permKeys).toEqual(['*']);
 	expect((await call(token, '/my/loginUserInfo')).data.permKeys).toEqual(API_KEY_SCOPES);
 	expect((await call('', '/api-key/list')).code).toBe(401);
+});
+
+it('旧会话仅可查看本人的登录设备，新增登录后保留原会话且不推测其他设备信息', async () => {
+	const { iat } = await jwtUtils.verifyToken({ env }, owner);
+	const login = await call('', '/login', 'POST', { email: env.admin, password });
+	expect(login.code).toBe(200);
+	const { data } = await call(owner, '/my/sessions?userId=2');
+	expect(data).toMatchObject([
+		{ current: true, legacy: true, loginAt: new Date(iat * 1000).toISOString() },
+		{ current: false, legacy: false },
+	]);
+	const list = (await call(login.data.token, '/my/sessions')).data;
+	expect(list[1]).toEqual({ current: false, legacy: true, ip: '', os: '', browser: '', device: '', loginAt: null });
+	expect((await call(member, '/my/sessions?userId=1')).data).toHaveLength(1);
+});
+
+it('管理员删除账号后清除该账号的会话和设备记录', async () => {
+	const { hash, salt } = await cryptoUtils.hashPassword(password);
+	db.prepare('UPDATE user SET password=?, salt=? WHERE user_id=2').run(hash, salt);
+	const login = await call('', '/login', 'POST', { email: 'other@example.com', password });
+	expect(login.code).toBe(200);
+	expect((await call(owner, '/user/delete?userIds=2', 'DELETE')).code).toBe(200);
+	expect(sessions.has(kvConst.AUTH_INFO + 2)).toBe(false);
+	expect((await call(login.data.token, '/my/sessions')).code).toBe(401);
+	expect((await call(owner, '/my/sessions')).code).toBe(200);
 });
 
 const appearance = {

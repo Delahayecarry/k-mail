@@ -4,7 +4,6 @@ import orm from '../entity/orm';
 import user from '../entity/user';
 import { and, asc, count, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { emailConst, isDel, roleConst, settingConst, userConst } from '../const/entity-const';
-import kvConst from '../const/kv-const';
 import KvConst from '../const/kv-const';
 import cryptoUtils from '../utils/crypto-utils';
 import emailService from './email-service';
@@ -123,13 +122,13 @@ const userService = {
 			return;
 		}
 
-		const sessionToken = await userContext.getToken(c);
+		const sessionToken = userContext.getToken(c);
 		const authInfo = await c.env.kv.get(KvConst.AUTH_INFO + userId, { type: 'json' });
 		if (!authInfo) {
 			return;
 		}
-		authInfo.tokens = sessionToken ? [sessionToken] : [];
-		await c.env.kv.put(KvConst.AUTH_INFO + userId, JSON.stringify(authInfo), { expirationTtl: constant.TOKEN_EXPIRE });
+		authInfo.tokens = authInfo.tokens.filter(token => token === sessionToken);
+		await userContext.saveAuthInfo(c, userId, authInfo);
 	},
 
 	selectByEmail(c, email) {
@@ -177,11 +176,10 @@ const userService = {
 		const { syncDelete } = await settingService.query(c);
 		if (syncDelete === settingConst.syncDelete.OPEN) {
 			await this.physicsDelete(c, { userIds: String(userId) });
-			await c.env.kv.delete(kvConst.AUTH_INFO + userId)
 			return;
 		}
 		await orm(c).update(user).set({ isDel: isDel.DELETE }).where(eq(user.userId, userId)).run();
-		await c.env.kv.delete(kvConst.AUTH_INFO + userId)
+		await c.env.kv.delete(KvConst.AUTH_INFO + userId);
 	},
 
 	async physicsDelete(c, params) {
@@ -190,7 +188,8 @@ const userService = {
 		await starService.removeByUserIds(c, userIds);
 		await accountService.physicsDeleteByUserIds(c, userIds);
 		await oauthService.deleteByUserIds(c, userIds);
-		await orm(c).delete(user).where(inArray(user.userId, userIds)).run();
+		const deleted = await orm(c).delete(user).where(inArray(user.userId, userIds)).returning({ userId: user.userId });
+		await Promise.all(deleted.map(row => c.env.kv.delete(KvConst.AUTH_INFO + row.userId)));
 	},
 
 	async list(c, params) {
@@ -316,17 +315,11 @@ const userService = {
 	},
 
 	async updateUserInfo(c, userId, recordCreateIp = false) {
-
-
-
 		const activeIp = reqUtils.getIp(c);
-
-		const {os, browser, device} = reqUtils.getUserAgent(c);
+		const agent = reqUtils.getUserAgent(c);
 
 		const params = {
-			os,
-			browser,
-			device,
+			...agent,
 			activeIp,
 			activeTime: dayjs().format('YYYY-MM-DD HH:mm:ss')
 		};
@@ -340,6 +333,7 @@ const userService = {
 			.set(params)
 			.where(eq(user.userId, userId))
 			.run();
+		return agent;
 	},
 
 	async setPwd(c, params) {

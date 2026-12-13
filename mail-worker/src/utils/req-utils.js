@@ -8,37 +8,15 @@ const reqUtils = {
 
 	getUserAgent(c) {
 		const ua = c.req.header('user-agent') || '';
-
-		const parser = new UAParser(ua);
-		const { browser, device, os } = parser.getResult();
-
-		let browserInfo = null;
-		let osInfo = null;
-
-		if (browser.name) {
-			browserInfo = browser.name + ' ' + browser.version;
-		}
-
-		if (os.name) {
-			osInfo = os.name + os.version;
-		}
-
-		let deviceInfo = 'Desktop';
-
-		const hasVendor = !!device?.vendor;
-		const hasModel = !!device?.model;
-
-		if (hasVendor || hasModel) {
-			const vendor = device.vendor || '';
-			const model = device.model || '';
-			const type = device.type || '';
-
-			const namePart = [vendor, model].filter(Boolean).join(' ');
-			const typePart = type ? ` (${type})` : '';
-			deviceInfo = (namePart + typePart).trim();
-		}
-
-		return {browser: browserInfo || '', device: deviceInfo || '', os: osInfo || ''}
+		const { browser, device, os } = new UAParser(ua).getResult();
+		// Android 浏览器精简后的 UA 可能只提供占位型号 K。
+		const model = os.name === 'Android' && device.model === 'K' ? '' : [device.vendor, device.model].filter(Boolean).join(' ');
+		const desktop = ['Windows', 'macOS', 'Linux', 'Chrome OS'].includes(os.name);
+		return {
+			browser: [browser.name, browser.version].filter(Boolean).join(' '),
+			os: [os.name, os.version].filter(Boolean).join(' '),
+			device: model && device.type ? `${model} (${device.type})` : model || device.type || (desktop ? 'Desktop' : '')
+		};
 	}
 }
 

@@ -13,9 +13,9 @@ const email = 'member@example.com';
 const password = crypto.randomUUID();
 const name = 'Personal device';
 
-function call(path, body, token, method = body ? 'POST' : 'GET') {
+function call(path, body, token, method = body ? 'POST' : 'GET', headers = {}) {
 	return app.request(origin + path, {
-		method, headers: { Origin: origin, 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}) },
+		method, headers: { Origin: origin, 'Content-Type': 'application/json', ...(token ? { Authorization: token } : {}), ...headers },
 		body: JSON.stringify(body),
 	}, env).then(r => r.json());
 }
@@ -73,6 +73,43 @@ async function presenceOnlyLogin() {
 	return { proof: device.assert(data, { flags: 1 }), userVerification: data.userVerification };
 }
 
+async function expectStoredSessions(count) {
+	const { tokens, sessions } = await env.kv.get(kvConst.AUTH_INFO + 1);
+	expect(tokens).toHaveLength(count);
+	expect(Object.keys(sessions).sort()).toEqual(tokens.sort());
+}
+
+it('登录设备将当前会话置顶，其余按登录倒序展示设备和可信 IP，不返回会话凭据', async () => {
+	expect((await call('/my/sessions')).code).toBe(401);
+	const login = headers => call('/login', { email, password }, undefined, 'POST', headers);
+	const ip = '2001:db8::42';
+	const phone = await login({
+		'CF-Connecting-IP': ip,
+		'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1',
+	});
+	expect(phone.code).toBe(200);
+	expect((await login({ 'X-Forwarded-For': '192.0.2.10' })).code).toBe(200);
+	const { data } = await call('/my/sessions', undefined, session, 'GET', { 'CF-Connecting-IP': '192.0.2.11' });
+	const missing = { current: false, device: '', os: '', browser: '', ip: '', loginAt: expect.any(String), legacy: false };
+	expect(data).toEqual([
+		{ ...missing, current: true },
+		missing,
+		{
+			...missing, ip, device: expect.stringContaining('iPhone'),
+			os: expect.stringContaining('iOS'), browser: expect.stringContaining('Safari'),
+		},
+	]);
+	for (const row of data) expect(new Date(row.loginAt).toISOString()).toBe(row.loginAt);
+	expect((await call('/my/sessions', undefined, phone.data.token)).data[0]).toEqual({ ...data[2], current: true });
+});
+
+it('达到会话上限时淘汰最早登录及其设备记录', async () => {
+	await bind();
+	for (let i = 0; i < 11; i++) expect((await signIn()).code).toBe(200);
+	await expectStoredSessions(11);
+	expect((await call('/my/sessions', undefined, session)).code).toBe(401);
+});
+
 it('匿名登录只按凭证归属建立会话，访问个人接口和退出均沿用原有会话流程', async () => {
 	const key = await bind();
 	expect((await call('/my/passkey/list')).code).toBe(401);
@@ -92,6 +129,7 @@ it('匿名登录只按凭证归属建立会话，访问个人接口和退出均�
 	expect((await call('/my/passkey/list', undefined, token)).data.list[0].passkeyId).toBe(key.passkeyId);
 	expect((await call('/api-key/passkey/list', undefined, token)).code).toBe(403);
 	expect((await call('/logout', undefined, token, 'DELETE')).code).toBe(200);
+	await expectStoredSessions(1);
 	expect((await call('/my/passkey/list', undefined, token)).code).toBe(401);
 	expect((await call('/my/passkey/list', undefined, session)).code).toBe(200);
 });
@@ -163,6 +201,7 @@ it('普通用户改密不能仅依赖已登录会话，可使用个人凭证二�
 	const { data } = await call('/my/passkey/options', { action: 'password' }, session);
 	const proof = device.assert(data);
 	expect((await change({ proof })).code).toBe(200);
+	await expectStoredSessions(1);
 	expect((await change({ proof })).code).toBe(403);
 	expect((await call('/my/passkey/list', undefined, other)).code).toBe(401);
 	expect((await call('/my/passkey/list', undefined, session)).code).toBe(200);
@@ -209,5 +248,6 @@ it('关闭密码后，已关联的第三方账号仍可正常登录，禁用账�
 	expect((await jwtUtils.verifyToken({ env }, login.data.token)).userId).toBe(1);
 	db.exec('UPDATE user SET status = 1');
 	expect((await signIn()).code).not.toBe(200);
-	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(2);
+	expect((await call('/my/sessions', undefined, login.data.token)).code).toBe(401);
+	await expectStoredSessions(2);
 });

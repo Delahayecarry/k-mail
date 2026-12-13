@@ -8,6 +8,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  MonitorSmartphone,
   Palette,
   PenSquare,
   Send,
@@ -31,6 +32,7 @@ import {
 import { AppearancePopover } from '@/components/AppearancePopover'
 import { BrandLogo } from '@/components/BrandLogo'
 import { DiceIcon } from '@/components/DiceIcon'
+import { LoginSessionsModal } from './workspace/LoginSessionsModal'
 import { limitedQuota, type Quota, type SendQuota } from './workspace/limits'
 
 export type TopNavDest = 'mail' | 'admin' | 'account'
@@ -81,6 +83,7 @@ export function WorkspaceTopBar({
   onLogout,
 }: WorkspaceTopBarProps) {
   const t = useCallback((k: Parameters<typeof getText>[1]) => getText(lang, k), [lang])
+  const [sessionsOpen, setSessionsOpen] = useState(false)
   const mailboxQuota = canAddAccount && mailboxCount !== null
     ? limitedQuota(mailboxCount, user.role?.accountCount)
     : null
@@ -345,6 +348,10 @@ export function WorkspaceTopBar({
               <UserCog className="h-4 w-4 text-fg-3" />
               <span>{t('account')}</span>
             </DropdownItem>
+            <DropdownItem onSelect={() => setSessionsOpen(true)}>
+              <MonitorSmartphone className="h-4 w-4 text-fg-3" />
+              <span>{t('loginDevices')}</span>
+            </DropdownItem>
             {hasAdminAccess && (
               <DropdownItem onSelect={() => onSelectDest('admin')}>
                 <Settings className="h-4 w-4 text-fg-3" />
@@ -365,6 +372,8 @@ export function WorkspaceTopBar({
             </DropdownItem>
           </DropdownContent>
         </Dropdown>
+        <LoginSessionsModal open={sessionsOpen} onOpenChange={setSessionsOpen} lang={lang}
+          onOpenSecurity={() => onOpenAccountTab('profile')} />
       </div>
     </header>
   )

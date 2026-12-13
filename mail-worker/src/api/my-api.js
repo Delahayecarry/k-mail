@@ -1,5 +1,6 @@
 import app from '../hono/hono';
 import userService from '../service/user-service';
+import loginService from '../service/login-service';
 import userAppearance from '../service/user-appearance-service';
 import result from '../model/result';
 import userContext from '../security/user-context';
@@ -16,6 +17,10 @@ app.get('/my/loginUserInfo', async (c) => {
 	if (scopes) user.permKeys = scopes;
 	if (appearance !== undefined) user.appearance = appearance;
 	return c.json(result.ok(user));
+});
+
+app.get('/my/sessions', async (c) => {
+	return c.json(result.ok(await loginService.listSessions(c)));
 });
 
 app.put('/my/appearance', async (c) => {
