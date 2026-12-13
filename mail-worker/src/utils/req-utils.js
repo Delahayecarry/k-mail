@@ -1,5 +1,10 @@
 import { UAParser } from 'ua-parser-js';
 const reqUtils = {
+	// 会话只取边缘节点提供的单个地址，不回退到客户端可填写的转发链。
+	sessionIp(c) {
+		return c.req.header('CF-Connecting-IP') || '';
+	},
+
 	getIp(c) {
 		return  c.req.header('CF-Connecting-IP') ||
 			c.req.header('X-Forwarded-For') ||

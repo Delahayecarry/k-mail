@@ -12,6 +12,7 @@ import accountService from './service/account-service';
 import { handleWsUpgrade } from './websocket/connect';
 import proxyService from './service/proxy-service';
 import securityRateLimit from './service/security-rate-limit-service';
+import legacySessions from './service/legacy-session-service';
 import mailShareService from './service/mail-share-service';
 import codeBackfillService from './service/code-backfill-service';
 import translateService from './service/translate-service';
@@ -74,6 +75,7 @@ export default {
 			expiry: () => accountService.cleanExpired({ env }),
 			oauth: () => oauthService.clearNoBindOathUser({ env }),
 			rateLimit: () => securityRateLimit.cleanup({ env }),
+			legacySessions: () => legacySessions.cleanup({ env }),
 			shares: () => mailShareService.cleanup({ env }),
 			translation: () => translateService.cleanupCache({ env }),
 			sync: () => subWorkerService.syncAll({ env }, { ctx, maxPages: 10 }),

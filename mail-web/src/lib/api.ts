@@ -72,8 +72,9 @@ export interface AccountItem {
 
 export interface LoginSession {
   current: boolean
-  /** 旧会话未保存登录信息，当前会话仅能提供本次请求的设备和 IP。 */
+  /** 旧会话只有访问时采集的设备和 IP，不能当作原始登录信息。 */
   legacy: boolean
+  observedAt?: string
   device: string
   os: string
   browser: string

@@ -7,6 +7,7 @@ import constant from '../src/const/constant';
 import kvConst from '../src/const/kv-const';
 import jwtUtils from '../src/utils/jwt-utils';
 import cryptoUtils from '../src/utils/crypto-utils';
+import legacySessions from '../src/service/legacy-session-service';
 import { authenticator, localD1, origin, seedLegacyPasskey } from './passkey-fixture';
 import { API_KEY_SCOPES } from '../../shared/api-key-scopes.mts';
 
@@ -205,18 +206,67 @@ it('只有站长登录会话可管理，完整授权也不能签发密钥、修�
 	expect((await call('', '/api-key/list')).code).toBe(401);
 });
 
-it('旧会话仅可查看本人的登录设备，新增登录后保留原会话且不推测其他设备信息', async () => {
+it('同一 IP 的旧会话在两端访问后可互相识别，未访问的会话仍未知，退出后清除记录', async () => {
+	const mobile = await session(1, env.admin);
+	await session(1, env.admin); // 升级后未再访问的第三个会话
+	const authBefore = structuredClone(sessions.get(kvConst.AUTH_INFO + 1));
 	const { iat } = await jwtUtils.verifyToken({ env }, owner);
+	const computer = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36';
+	const phone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1';
+	const ip = '192.0.2.41';
+	const visit = (token, ua, path = '/my/sessions') => app.request(origin + path, {
+		headers: { Authorization: token, Origin: origin, 'User-Agent': ua, 'CF-Connecting-IP': ip },
+	}, env).then(r => r.json());
+
+	expect((await visit(owner, computer, '/my/loginUserInfo')).code).toBe(200);
+	const { data: onPhone } = await visit(mobile, phone, '/my/sessions?userId=2');
+	expect(onPhone).toHaveLength(3);
+	expect(onPhone[0]).toMatchObject({ current: true, legacy: true, ip, device: expect.stringContaining('iPhone') });
+	const mac = onPhone.find(row => row.os.includes('macOS'));
+	expect(mac).toMatchObject({
+		current: false, legacy: true, ip, browser: expect.stringContaining('Chrome'), loginAt: new Date(iat * 1000).toISOString(),
+	});
+	expect(new Date(mac.observedAt).toISOString()).toBe(mac.observedAt);
+	const unknown = onPhone.find(row => !row.observedAt);
+	expect(unknown).toMatchObject({ current: false, legacy: true, ip: '', os: '', browser: '', device: '', loginAt: null });
+
+	const { data: onComputer } = await visit(owner, computer);
+	expect(onComputer).toContainEqual({ ...onPhone[0], current: false });
+	expect(sessions.get(kvConst.AUTH_INFO + 1)).toEqual(authBefore);
+	expect((await call(mobile, '/logout', 'DELETE')).code).toBe(200);
+	expect((await visit(owner, computer)).data).toHaveLength(2);
+	expect(db.prepare('SELECT count(*) AS n FROM legacy_session_device').get().n).toBe(1);
+	expect((await call(member, '/my/sessions?userId=1')).data).toHaveLength(1);
+});
+
+it('新登录保留原会话，访问旧会话前无法推测设备信息', async () => {
 	const login = await call('', '/login', 'POST', { email: env.admin, password });
 	expect(login.code).toBe(200);
-	const { data } = await call(owner, '/my/sessions?userId=2');
+	const { data } = await call(login.data.token, '/my/sessions');
 	expect(data).toMatchObject([
-		{ current: true, legacy: true, loginAt: new Date(iat * 1000).toISOString() },
-		{ current: false, legacy: false },
+		{ current: true, legacy: false },
+		{ current: false, legacy: true, ip: '', os: '', browser: '', device: '', loginAt: null },
 	]);
-	const list = (await call(login.data.token, '/my/sessions')).data;
-	expect(list[1]).toEqual({ current: false, legacy: true, ip: '', os: '', browser: '', device: '', loginAt: null });
-	expect((await call(member, '/my/sessions?userId=1')).data).toHaveLength(1);
+	expect((await call(owner, '/my/sessions')).data).toContainEqual({ ...data[0], current: false });
+});
+
+it('旧会话并发补录互不覆盖，过期信息不可见，禁用账号清除剩余记录', async () => {
+	const other = await session(1, env.admin);
+	const visit = (token, ip) => app.request(origin + '/my/sessions', {
+		headers: { Authorization: token, 'CF-Connecting-IP': ip },
+	}, env).then(r => r.json());
+	const count = () => db.prepare('SELECT count(*) AS n FROM legacy_session_device').get().n;
+	await Promise.all([visit(owner, '192.0.2.1'), visit(other, '192.0.2.2')]);
+	const { data } = await visit(owner, '192.0.2.3');
+	expect(data.map(row => row.ip)).toEqual(['192.0.2.3', '192.0.2.2']);
+	expect(count()).toBe(2);
+	db.exec("UPDATE legacy_session_device SET observed_at = 0 WHERE ip = '192.0.2.2'");
+	expect((await visit(owner, '192.0.2.3')).data[1]).toMatchObject({ ip: '', loginAt: null });
+	await legacySessions.cleanup({ env });
+	expect(count()).toBe(1);
+	db.exec('UPDATE user SET status = 1 WHERE user_id = 1');
+	expect((await visit(owner, '192.0.2.3')).code).toBe(401);
+	expect(count()).toBe(0);
 });
 
 it('管理员删除账号后清除该账号的会话和设备记录', async () => {

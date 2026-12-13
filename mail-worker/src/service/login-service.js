@@ -19,16 +19,12 @@ import { toUtc } from '../utils/date-uitil';
 import { t } from '../i18n/i18n.js';
 import verifyRecordService from './verify-record-service';
 import securityRateLimit from './security-rate-limit-service';
+import legacySessions from './legacy-session-service';
 
 function checkAccount(user) {
 	if (!user) throw new BizError(t('notExistUser'));
 	if (user.isDel !== isDel.NORMAL) throw new BizError(t('isDelUser'));
 	if (user.status !== userConst.status.NORMAL) throw new BizError(t('isBanUser'));
-}
-
-// 登录记录只取边缘节点提供的单个地址，不回退到客户端可填写的转发链。
-function sessionIp(c) {
-	return c.req.header('CF-Connecting-IP') || '';
 }
 
 const loginService = {
@@ -280,31 +276,34 @@ const loginService = {
 		const { password, salt, ...user } = userRow;
 		const loginAt = new Date().toISOString();
 		const agent = await userService.updateUserInfo(c, userRow.userId);
-		const sessions = { ...existing?.sessions, [uuid]: { ...agent, ip: sessionIp(c), loginAt } };
+		const sessions = { ...existing?.sessions, [uuid]: { ...agent, ip: reqUtils.sessionIp(c), loginAt } };
 		await userContext.saveAuthInfo(c, userRow.userId, { tokens, sessions, user, refreshTime: loginAt });
+		const expired = existing?.tokens.filter(item => !sessions[item] && !tokens.includes(item)) ?? [];
+		await legacySessions.remove(c, userRow.userId, expired);
 		return jwt;
 	},
 
 	async listSessions(c) {
 		const session = c.get('session');
 		if (!session || c.get('apiKeyScopes')) throw new BizError(t('unauthorized'), 403);
-		const { token, iat, authInfo } = session;
+		const { token, authInfo, iat } = session;
 		const user = await userService.selectById(c, authInfo.user.userId);
 		if (user?.status !== userConst.status.NORMAL || user.email !== authInfo.user.email) {
 			throw new BizError(t('authExpired'), 401);
 		}
 
-		// 旧会话只有当前 JWT 提供签发时间。仅在当前行展示本次请求的设备和 IP，不回填登录记录。
+		const visits = await legacySessions.list(c, authInfo);
 		const others = authInfo.tokens.filter(item => item !== token).reverse();
 		return [token, ...others].map(item => {
-			const current = item === token;
-			const saved = authInfo.sessions?.[item];
-			const agent = saved ?? (current ? reqUtils.getUserAgent(c) : null);
+			const login = authInfo.sessions?.[item];
+			const visit = visits.get(item);
+			const details = login ?? visit;
 			return {
-				current, legacy: !saved,
-				device: agent?.device || '', browser: agent?.browser || '', os: agent?.os || '',
-				ip: saved?.ip ?? (current ? sessionIp(c) : ''),
-				loginAt: saved?.loginAt ?? (current && iat ? new Date(iat * 1000).toISOString() : null)
+				current: item === token, legacy: !login,
+				device: details?.device || '', browser: details?.browser || '', os: details?.os || '',
+				ip: item === token && !login ? reqUtils.sessionIp(c) : details?.ip || '',
+				loginAt: details?.loginAt ?? (item === token && iat ? new Date(iat * 1000).toISOString() : null),
+				observedAt: visit?.observedAt
 			};
 		});
 	},
@@ -315,6 +314,7 @@ const loginService = {
 		if (!authInfo?.tokens.includes(token)) return;
 		authInfo.tokens = authInfo.tokens.filter(item => item !== token);
 		await userContext.saveAuthInfo(c, userId, authInfo);
+		if (!authInfo.sessions?.[token]) await legacySessions.remove(c, userId, [token]);
 	}
 
 };

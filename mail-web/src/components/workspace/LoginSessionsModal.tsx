@@ -7,7 +7,7 @@ import { Button, Modal } from '../ui'
 
 function SessionRow({ session, lang }: { session: LoginSession; lang: Lang }) {
   const zh = lang === 'zh'
-  const { current, legacy, device, os, browser, ip, loginAt } = session
+  const { current, legacy, device, os, browser, ip, loginAt, observedAt } = session
   const tablet = /tablet|ipad/i.test(device)
   const phone = /mobile|iphone/i.test(device) || /Android|iOS/i.test(os)
   const Icon = tablet ? Tablet : phone ? Smartphone : device || os ? Laptop : MonitorSmartphone
@@ -17,6 +17,8 @@ function SessionRow({ session, lang }: { session: LoginSession; lang: Lang }) {
     : model === 'tablet' ? (zh ? '平板电脑' : 'Tablet')
     : model || (zh ? '未知设备' : 'Unknown device')
   const missing = zh ? '未记录' : 'Not recorded'
+  const ipLabel = !legacy ? (zh ? '登录 IP' : 'Sign-in IP')
+    : current ? (zh ? '当前 IP' : 'Current IP') : (zh ? '访问 IP' : 'Access IP')
 
   return (
     <li className={cn('rounded-2xl border p-3.5 [overflow-wrap:anywhere]',
@@ -33,22 +35,18 @@ function SessionRow({ session, lang }: { session: LoginSession; lang: Lang }) {
           {(os || browser) && <div className="mt-0.5 text-xs text-fg-2">{[os, browser].filter(Boolean).join(' · ')}</div>}
         </div>
       </div>
-      {(!legacy || current) && (
-        <dl className="mt-3 grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[1fr_auto]">
-          <div className="grid grid-cols-[4.5rem_1fr] items-baseline sm:block">
-            <dt className="text-fg-3">{legacy ? (zh ? '当前 IP' : 'Current IP') : (zh ? '登录 IP' : 'Sign-in IP')}</dt>
-            <dd className="mt-0.5 select-text font-mono text-fg" dir="ltr">{ip || missing}</dd>
-          </div>
-          <div className="grid grid-cols-[4.5rem_1fr] items-baseline sm:block">
-            <dt className="text-fg-3">{zh ? '登录时间' : 'Signed in'}</dt>
-            <dd className="mt-0.5 tabular-nums text-fg">{formatFullDate(loginAt) || missing}</dd>
-          </div>
-        </dl>
-      )}
-      {legacy && <p className="mt-2 text-xs leading-relaxed text-fg-3">
-        {current
-          ? (zh ? '登录时未记录设备和 IP，显示的是本次访问的设备和 IP。' : 'Device and IP are from this visit. They were not recorded at sign-in.')
-          : (zh ? '此会话创建较早，未记录登录信息。' : 'Sign-in details are unavailable for this older session.')}
+      <dl className="mt-3 grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[1fr_auto]">
+        <div className="grid grid-cols-[4.5rem_1fr] items-baseline sm:block">
+          <dt className="text-fg-3">{ipLabel}</dt>
+          <dd className="mt-0.5 select-text font-mono text-fg" dir="ltr">{ip || missing}</dd>
+        </div>
+        <div className="grid grid-cols-[4.5rem_1fr] items-baseline sm:block">
+          <dt className="text-fg-3">{zh ? '登录时间' : 'Signed in'}</dt>
+          <dd className="mt-0.5 tabular-nums text-fg">{formatFullDate(loginAt) || missing}</dd>
+        </div>
+      </dl>
+      {!current && observedAt && <p className="mt-2 text-xs tabular-nums text-fg-3">
+        {zh ? '设备和 IP 记录于 ' : 'Device and IP recorded on '}{formatFullDate(observedAt)}
       </p>}
     </li>
   )
@@ -65,7 +63,8 @@ export function LoginSessionsModal({ open, onOpenChange, lang, onOpenSecurity }:
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [refresh, setRefresh] = useState(0)
   const loading = status === 'loading'
-  const count = sessions?.length ?? 0
+  const visible = sessions?.filter(row => row.current || !row.legacy || row.observedAt) ?? []
+  const pending = (sessions?.length ?? 0) - visible.length
 
   useEffect(() => {
     if (!open) {
@@ -94,7 +93,7 @@ export function LoginSessionsModal({ open, onOpenChange, lang, onOpenSecurity }:
   return (
     <Modal open={open} onOpenChange={onOpenChange} title={getText(lang, 'loginDevices')}
       description={sessions
-        ? (zh ? `共 ${count} 个有效会话` : `${count} active session${count === 1 ? '' : 's'}`)
+        ? (zh ? `已识别 ${visible.length} 个登录会话` : `${visible.length} recognized session${visible.length === 1 ? '' : 's'}`)
         : (zh ? '当前账号的有效会话' : 'Active sessions for your account')}
       icon={<MonitorSmartphone className="size-5" />} maxWidth="max-w-[480px]">
       <div aria-live="polite" aria-busy={loading}>
@@ -102,7 +101,17 @@ export function LoginSessionsModal({ open, onOpenChange, lang, onOpenSecurity }:
           <p className="py-5 text-center text-sm text-fg-2">{zh ? '无法加载登录设备，请重试。' : 'Could not load devices. Please try again.'}</p>
         ) : sessions?.length ? (
           <ul className="max-h-[55dvh] space-y-2 overflow-y-auto overscroll-contain" tabIndex={0}>
-            {sessions.map((session, index) => <SessionRow key={index} session={session} lang={lang} />)}
+            {visible.map((session, index) => <SessionRow key={index} session={session} lang={lang} />)}
+            {pending > 0 && (
+              <li className="rounded-2xl border border-line px-3.5 py-3 text-xs leading-relaxed text-fg-2">
+                <div className="font-medium text-fg">
+                  {zh ? `另有 ${pending} 个旧会话待识别` : `${pending} older session${pending === 1 ? '' : 's'} without device details`}
+                </div>
+                <p className="mt-1">{zh
+                  ? '同一设备可能有多个会话。用原浏览器重新打开工作台后，会自动补充设备和访问 IP。'
+                  : 'One device can have several sessions. Reopening the workspace in the original browser records its device and IP.'}</p>
+              </li>
+            )}
           </ul>
         ) : (
           <div className="flex justify-center py-8 text-sm text-fg-3">

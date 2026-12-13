@@ -1,6 +1,7 @@
 import app from '../hono/hono';
 import userService from '../service/user-service';
 import loginService from '../service/login-service';
+import legacySessions from '../service/legacy-session-service';
 import userAppearance from '../service/user-appearance-service';
 import result from '../model/result';
 import userContext from '../security/user-context';
@@ -12,6 +13,10 @@ app.get('/my/loginUserInfo', async (c) => {
 		// 读取失败时省略字段，避免客户端将本地默认值当作首次迁移覆盖云端。
 		scopes ? undefined : userAppearance.get(c).catch(() => {
 			console.warn('Unable to load account appearance');
+		}),
+		// 已登录设备重新打开工作台即可补齐信息，补录失败不影响收信。
+		legacySessions.observe(c).catch(() => {
+			console.warn('Unable to record legacy session details');
 		}),
 	]);
 	if (scopes) user.permKeys = scopes;
