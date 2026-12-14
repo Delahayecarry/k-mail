@@ -6,6 +6,7 @@ import attService from '../service/att-service';
 import subWorkerService from '../service/sub-worker-service';
 import trashService from '../service/trash-service';
 import { trashDetail, trashList } from '../service/trash-query';
+import proxyService from '../service/proxy-service';
 
 app.get('/email/list', async (c) => {
 	// 打开收件箱（第一页）时顺手从收信子服务器拉一次新邮件，拉到后通过 WebSocket 推给页面
@@ -17,6 +18,7 @@ app.get('/email/list', async (c) => {
 
 app.get('/email/detail', async c => {
 	const data = await emailService.detail(c, c.req.query('emailId'), userContext.getUserId(c));
+	await proxyService.attachImages(c, data);
 	return c.json(result.ok(data));
 });
 

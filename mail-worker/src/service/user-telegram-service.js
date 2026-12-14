@@ -4,7 +4,7 @@ import settingService from './setting-service';
 import permService from './perm-service';
 import cryptoUtils from '../utils/crypto-utils';
 import domainUtils from '../utils/domain-uitls';
-import jwtUtils from '../utils/jwt-utils';
+import { telegramPreviewUrl } from '../security/mail-media';
 import { emailConst, isDel, settingConst } from '../const/entity-const';
 import {
 	COMMANDS,
@@ -380,11 +380,6 @@ const userTelegramService = {
 		const custom = domainUtils.toOssDomain(customDomain);
 		if (custom) return custom.replace(/\/+$/, '');
 		return (await c.env.kv.get(ORIGIN_KEY)) || '';
-	},
-
-	async viewUrl(c, origin, emailId) {
-		if (!origin) return '';
-		return `${origin}/api/telegram/getEmail/${await jwtUtils.generateToken(c, { emailId })}`;
 	},
 
 	async status(c, userId) {
@@ -797,19 +792,20 @@ const userTelegramService = {
 			if (await this.allowed(c, item.userId, item.email)) allowed.push(item.userId);
 		}
 		if (!allowed.length) return { text: botText(lang).noPerm };
-		const { results: rows = [] } = await c.env.db.prepare(`SELECT email_id AS emailId, subject, name, send_email AS sendEmail,
+		const { results: rows = [] } = await c.env.db.prepare(`SELECT email_id AS emailId, user_id AS userId, account_id AS accountId, subject, name, send_email AS sendEmail,
 				code, create_time AS createTime
 			FROM email WHERE user_id IN (${allowed.map(() => '?').join(',')}) AND type = ? AND is_del = ? AND status != ?
 			ORDER BY email_id DESC LIMIT ${LATEST_LIMIT}`)
 			.bind(...allowed, emailConst.type.RECEIVE, isDel.NORMAL, emailConst.status.SAVING).all();
-		const viewUrls = await Promise.all(rows.map(row => this.viewUrl(c, origin, row.emailId)));
+		const { tgPreviewMinutes } = await settingService.query(c);
+		const viewUrls = await Promise.all(rows.map(row => telegramPreviewUrl(c, origin, row, tgPreviewMinutes)));
 		return latestView(lang, rows, viewUrls);
 	},
 
 	/** 新邮件到达后推送给收件人自己绑定的 Telegram */
 	async notify(c, emailRow) {
 		if (!emailRow?.userId || Number(emailRow.type) !== 0) return;
-		const { tgBotToken: siteToken, tgBotStatus, tgChatId, customDomain } = await settingService.query(c);
+		const { tgBotToken: siteToken, tgBotStatus, tgChatId, customDomain, tgPreviewMinutes } = await settingService.query(c);
 		await this.ensure(c);
 		const row = await c.env.db.prepare(`SELECT t.chat_id AS chatId, t.mode, t.lang, t.own_bot AS ownBot, u.email
 			FROM user_telegram t JOIN user u ON u.user_id = t.user_id
@@ -824,7 +820,7 @@ const userTelegramService = {
 		if (!(await this.allowed(c, emailRow.userId, row.email))) return;
 
 		const lang = langOf(row.lang);
-		const viewUrl = await this.viewUrl(c, await this.knownOrigin(c, customDomain), emailRow.emailId);
+		const viewUrl = await telegramPreviewUrl(c, await this.knownOrigin(c, customDomain), emailRow, tgPreviewMinutes);
 		const { text, keyboard } = pushMessage(lang, emailRow, { userId: emailRow.userId, mode: row.mode, viewUrl });
 		try {
 			await callBot(tgBotToken, 'sendMessage', {

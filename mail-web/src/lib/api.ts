@@ -1,5 +1,6 @@
 import type { ActionLink } from '../../../shared/action-link'
 import type { Appearance } from '../../../shared/appearance.mts'
+import type { ImageGrants } from '../../../shared/mail-media.mts'
 import type {
   AuthenticationResponseJSON, RegistrationResponseJSON,
   PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON,
@@ -18,6 +19,7 @@ export interface WebsiteConfig {
   passwordLogin?: number
   passkeyMax?: number
   trashRetentionDays?: number
+  imageProxy?: number
   register: number
   title: string
   manyEmail?: number
@@ -124,6 +126,7 @@ export interface AttachmentItem {
 }
 
 export interface EmailItem {
+  remoteImages?: ImageGrants
   summaryOnly?: boolean
   listText?: string
   actionLink?: ActionLink | null
@@ -202,6 +205,7 @@ export interface SharedInboxData {
 }
 
 export interface SharedMailContent extends Omit<SharedMailSummary, 'listText'> {
+  remoteImages?: ImageGrants
   content: string | null
   text: string | null
   attList: AttachmentItem[]

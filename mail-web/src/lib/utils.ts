@@ -158,8 +158,12 @@ const BLOCK_TAGS = new Set([
 /** 只有 HTML 正文的邮件，转成可读的纯文本：保留段落换行，链接写成「文字 (网址)」 */
 export function htmlToPlainText(html?: string | null): string {
   if (!html) return ''
-  const doc = new DOMParser().parseFromString(html, 'text/html')
-  return bodyToPlainText(doc.body)
+  // 在惰性模板文档中提取文字，生成纯文本和回复时也不加载发件人的外部资源。
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const body = template.content.ownerDocument.createElement('div')
+  body.append(template.content)
+  return bodyToPlainText(body)
 }
 
 /** 从独立的邮件 DOM 提取文字，调用时传入未挂载的节点。 */

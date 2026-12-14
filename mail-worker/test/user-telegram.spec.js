@@ -4,6 +4,7 @@ import userTelegramService from '../src/service/user-telegram-service';
 import settingService from '../src/service/setting-service';
 import permService from '../src/service/perm-service';
 import { langOf, relativeTime } from '../src/template/telegram-bot';
+import { openMedia } from '../src/security/mail-media';
 
 function fakeD1(db) {
 	const prepare = (sql, args = []) => ({
@@ -48,7 +49,7 @@ beforeEach(() => {
 		CREATE TABLE user (user_id INTEGER PRIMARY KEY, email TEXT NOT NULL, status INTEGER NOT NULL DEFAULT 0, is_del INTEGER NOT NULL DEFAULT 0);
 		INSERT INTO user (user_id, email) VALUES (1, 'alice@site.com'), (2, '${ADMIN}');
 		INSERT INTO user (user_id, email, status) VALUES (3, 'banned@site.com', 1);
-		CREATE TABLE email (email_id INTEGER PRIMARY KEY, user_id INTEGER, subject TEXT, name TEXT, send_email TEXT, code TEXT NOT NULL DEFAULT '',
+		CREATE TABLE email (email_id INTEGER PRIMARY KEY, user_id INTEGER, account_id INTEGER DEFAULT 1, subject TEXT, name TEXT, send_email TEXT, code TEXT NOT NULL DEFAULT '',
 			type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0, is_del INTEGER NOT NULL DEFAULT 0, create_time TEXT DEFAULT CURRENT_TIMESTAMP);
 	`);
 	c = {
@@ -248,6 +249,7 @@ describe('机器人命令与按钮', () => {
 	});
 
 	it('/latest 列出最近邮件，带查看和复制验证码按钮；没有权限时不显示', async () => {
+		setting.tgPreviewMinutes = 30;
 		db.exec(`INSERT INTO email (email_id, user_id, subject, name, send_email, code, type, is_del) VALUES
 			(1, 1, 'Old', 'A', 'a@x.com', '', 0, 0),
 			(2, 1, 'Deleted', 'B', 'b@x.com', '', 0, 1),
@@ -261,6 +263,10 @@ describe('机器人命令与按钮', () => {
 		expect(body.text).toContain('Your &lt;code&gt;');
 		expect(body.text.indexOf('Your')).toBeLessThan(body.text.indexOf('Old'));
 		expect(buttons(body).some(b => b.web_app?.url.startsWith('https://mail.example.com/api/telegram/getEmail/'))).toBe(true);
+		const token = buttons(body).find(b => b.web_app).web_app.url.split('/').at(-1);
+		const grant = await openMedia(c.env, 'telegram', token);
+		expect(grant).toMatchObject({ emailId: 5, userId: 1, accountId: 1 });
+		expect(grant.expiresAt - Date.now()).toBeCloseTo(1800_000, -3);
 		expect(buttons(body).find(b => b.copy_text)?.copy_text.text).toBe('123456');
 
 		perms[1] = [];
@@ -338,7 +344,7 @@ describe('使用自己的机器人', () => {
 		expect(binding(1)).toMatchObject({ chat_id: '555', own_bot: 1 });
 		expect(calls('sendMessage').at(-1).token).toBe(ALICE_TOKEN);
 
-		await userTelegramService.notify(c, { emailId: 9, userId: 1, type: 0, subject: 'Hi', code: '' });
+		await userTelegramService.notify(c, { emailId: 9, userId: 1, accountId: 1, type: 0, subject: 'Hi', code: '' });
 		const push = calls('sendMessage').at(-1);
 		expect(push.token).toBe(ALICE_TOKEN);
 		expect(push.body.text).toContain('Hi');
@@ -508,7 +514,7 @@ describe('个人 Telegram 推送：推送', () => {
 	const bind = (userId, mode = 'all', chatId = '555', lang = '') => {
 		db.prepare(`INSERT INTO user_telegram (user_id, chat_id, mode, created_at, lang) VALUES (?, ?, ?, 0, ?)`).run(userId, chatId, mode, lang);
 	};
-	const mail = (emailId, userId, extra = {}) => ({ emailId, userId, type: 0, subject: `S${emailId}`, code: '', ...extra });
+	const mail = (emailId, userId, extra = {}) => ({ emailId, userId, accountId: 1, type: 0, subject: `S${emailId}`, code: '', ...extra });
 	const pushes = () => calls('sendMessage').map(call => ({ chatId: String(call.body.chat_id), text: call.body.text, body: call.body }));
 
 	it('按推送方式过滤：全部、仅验证码、暂停', async () => {

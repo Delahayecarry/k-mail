@@ -4,12 +4,14 @@ import result from '../model/result';
 import subWorkerService from '../service/sub-worker-service';
 import BizError from '../error/biz-error';
 import { t } from '../i18n/i18n';
+import proxyService from '../service/proxy-service';
 
 app.get('/allEmail/list', async (c) => {
 	if (!Number(c.req.query('emailId')) && !c.req.query('detailId') && !c.req.query('text') && !c.req.query('startDate') && !c.req.query('endDate')) {
 		await subWorkerService.syncInBackground(c);
 	}
 	const data = await emailService.allList(c, c.req.query());
+	if (c.req.query('detailId')) await proxyService.attachImages(c, data.list[0]);
 	return c.json(result.ok(data));
 })
 

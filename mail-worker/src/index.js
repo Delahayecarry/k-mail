@@ -30,9 +30,9 @@ export default {
 			return handleWsUpgrade(req, env);
 		}
 
-		// 邮件图片代理：验证邮件正文包含目标 URL 后，由 Worker 代拉图片。
+		// 邮件图片代理：只接受由已授权邮件详情签发的短期图片链接。
 		if (url.pathname === '/proxy') {
-			return secureResponse(await proxyService.fetchImage({ env }, url.searchParams), url);
+			return secureResponse(await proxyService.fetchImage(env, req), url);
 		}
 
 		if (url.pathname.startsWith('/api/')) {

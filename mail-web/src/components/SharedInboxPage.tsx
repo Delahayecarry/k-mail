@@ -315,7 +315,7 @@ export function SharedInboxPage({ lang, onToggleLang }: { lang: Lang; onToggleLa
       return
     }
     const cached = contentCache.current.get(selectedId)
-    if (cached) {
+    if (cached && (!cached.remoteImages || cached.remoteImages.expiresAt > Date.now() + 5000)) {
       setReading(cached)
       setReaderLoading(false)
       return

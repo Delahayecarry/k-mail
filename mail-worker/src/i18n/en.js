@@ -114,6 +114,7 @@ const en = {
 	notEmailDomain: 'Invalid email domain',
 	emptyRegKey: 'Invite code cannot be empty',
 	invalidRegKey: 'Invite code is invalid or expired',
+	invalidMediaPolicy: 'Invalid preview lifetime or remote image setting',
 	notExistRegKey: 'Invite code does not exist',
 	noRegKeyTotal: 'Invite code usage limit reached',
 	noRegKeyCount: 'Invite code has no remaining uses',

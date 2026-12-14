@@ -249,6 +249,7 @@ export function EmailDetail({
   const starGradientId = `mail-star-grad-${rawStarId.replace(/[^a-zA-Z0-9_-]/g, '')}`
 
   const [viewMode, setViewMode] = useState<'html' | 'text'>('html')
+  const [loadImagesFor, setLoadImagesFor] = useState<number | null>(null)
   const [paperOverride, setPaperOverride] = useState<'auto' | 'light' | 'dark' | null>(null)
   const [copiedCode, setCopiedCode] = useState(false)
   const [copiedSender, setCopiedSender] = useState(false)
@@ -271,6 +272,7 @@ export function EmailDetail({
     setRecipientsExpanded(false)
     setExpanded(false)
     setPaperOverride(null)
+    setLoadImagesFor(null)
   }, [email?.emailId])
 
   // 换邮件或切换界面语言时丢弃当前译文，进行中的请求结果也不再采用
@@ -430,6 +432,7 @@ export function EmailDetail({
   })()
 
   const separateOriginal = unmatched && translation?.format === 'html'
+  const images = uiPrefs.autoLoadImages || loadImagesFor === email.emailId ? email.remoteImages : undefined
 
   const handleCopyBody = async () => {
     const plain = showingTranslation
@@ -444,7 +447,7 @@ export function EmailDetail({
     }
   }
 
-  const bodyContent =
+  const messageBody =
     showingTranslation && translation ? (
       <div>
         <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-fg-3">
@@ -478,6 +481,7 @@ export function EmailDetail({
         {segmentMap ? (
           <ShadowHtml
             html={email.content}
+            images={images}
             linkSource={linkSourceOf(email)}
             forcePaper={effectivePaper}
             translations={segmentMap}
@@ -489,19 +493,33 @@ export function EmailDetail({
             <TranslatedText text={translatedPlain} original={plainText} linkSource={linkSourceOf(email)} />
             {separateOriginal && (
               <div className="mt-4 border-t border-line pt-4">
-                <ShadowHtml html={email.content} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
+                <ShadowHtml html={email.content} images={images} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
               </div>
             )}
           </>
         )}
       </div>
     ) : email.content && viewMode === 'html' ? (
-      <ShadowHtml html={email.content} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
+      <ShadowHtml html={email.content} images={images} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
     ) : (
       <pre className="whitespace-pre-wrap break-words font-sans text-[13.5px] leading-relaxed text-fg">
         {plainText || '(Empty)'}
       </pre>
     )
+
+  const bodyContent = (
+    <>
+      {email.remoteImages && !images && viewMode === 'html' && (!showingTranslation || segmentMap || separateOriginal) && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-2 text-xs text-fg-2">
+          <span>{lang === 'zh' ? '已阻止这封邮件加载远程图片' : 'Remote images are blocked for this message.'}</span>
+          <Button size="sm" variant="soft" onClick={() => setLoadImagesFor(email.emailId)}>
+            {lang === 'zh' ? '仅本次显示' : 'Load once'}
+          </Button>
+        </div>
+      )}
+      {messageBody}
+    </>
+  )
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">

@@ -4,12 +4,15 @@ import { useTheme } from '@/lib/theme'
 import { bodyToPlainText, cn } from '@/lib/utils'
 import { applyTranslations, BILINGUAL_CLASS, type TranslateMode } from '@/lib/html-segments'
 import { requestOpenLink, type LinkSource } from '@/lib/link-guard'
+import { getApiBaseUrl } from '@/lib/api'
+import { imagePath, mapMailImages, type ImageGrants } from '../../../shared/mail-media.mts'
 
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
 const MIN_FIT_ZOOM = 0.5
 const MAIL_SANITIZE_OPTIONS = {
   USE_PROFILES: { html: true },
-  FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta'],
+  FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link'],
+  FORBID_ATTR: ['ping', 'attributionsrc'],
   ADD_ATTR: ['target'],
 }
 
@@ -28,6 +31,7 @@ function hasHardcodedTemplateBg(rawHtml: string): boolean {
 
 export function ShadowHtml({
   html,
+  images,
   forcePaper,
   translations,
   translateMode = 'replace',
@@ -35,6 +39,7 @@ export function ShadowHtml({
   linkSource,
 }: {
   html: string
+  images?: ImageGrants
   /** 'light' 强制白底信纸；'dark' 强制深色阅读；'auto' 智能判断 */
   forcePaper?: 'auto' | 'light' | 'dark'
   /** 段落译文（src → dst），传入时渲染后就地替换 */
@@ -64,7 +69,14 @@ export function ShadowHtml({
     if (!host) return
     const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' })
 
-    const clean = DOMPurify.sanitize(html, MAIL_SANITIZE_OPTIONS)
+    // 先在未挂载的文档内处理资源，再插入 shadow tree，避免浏览器抢先直连外链。
+    const clean = DOMPurify.sanitize(html, { ...MAIL_SANITIZE_OPTIONS, RETURN_DOM_FRAGMENT: true }) ?? document.createDocumentFragment()
+    const origin = new URL(getApiBaseUrl()).origin
+    mapMailImages(clean, url => {
+      const grant = images?.tokens[url]
+      return grant && images.expiresAt > Date.now() ? origin + imagePath(url, grant) : ''
+    }, origin)
+    clean.querySelectorAll('img').forEach(img => { img.referrerPolicy = 'no-referrer' })
 
     const fg = useDarkSurface ? '#e8ecf4' : '#18181b'
     const heading = useDarkSurface ? '#f8fafc' : '#09090b'
@@ -165,8 +177,9 @@ export function ShadowHtml({
           opacity: 0.82;
         }
       </style>
-      <div class="mail-body">${clean}</div>
+      <div class="mail-body"></div>
     `
+    shadow.querySelector('.mail-body')!.append(clean)
 
     shadow.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
       const rawHref = a.getAttribute('href')?.trim() || ''
@@ -229,7 +242,7 @@ export function ShadowHtml({
       shadow.removeEventListener('load', fitWidth, true)
       ro.disconnect()
     }
-  }, [html, useDarkSurface, translations, translateMode])
+  }, [html, images, useDarkSurface, translations, translateMode])
 
   return (
     <div

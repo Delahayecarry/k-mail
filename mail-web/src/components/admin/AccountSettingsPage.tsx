@@ -145,6 +145,9 @@ const DICT = {
 
     // Reading & Shortcuts
     readingGroup: '邮件工作台',
+    autoLoadImages: '自动加载远程图片',
+    autoLoadImagesHint: '在此浏览器中通过站点代理加载。关闭后可在单封邮件中手动显示。',
+    imagesDisabled: '管理员已关闭图片代理，远程图片将被拦截。',
     railOpenLabel: '默认展开邮箱侧栏',
     railOpenDesc: '在工作台左侧显示全部邮箱及剩余有效期',
     readerThemeLabel: 'HTML 邮件底色',
@@ -245,6 +248,9 @@ const DICT = {
     language: 'Interface language',
 
     readingGroup: 'Mail workbench',
+    autoLoadImages: 'Load remote images automatically',
+    autoLoadImagesHint: 'Use the site proxy in this browser. When off, load images for individual messages instead.',
+    imagesDisabled: 'Remote images are blocked because the administrator disabled the image proxy.',
     railOpenLabel: 'Show mailbox rail by default',
     railOpenDesc: 'Show all mailboxes and their remaining time on the left',
     readerThemeLabel: 'HTML email background',
@@ -951,6 +957,17 @@ export default function AccountSettingsPage({
                         checked={uiPrefs.mailboxRailOpen}
                         onChange={(checked) => updateUiPreferences({ mailboxRailOpen: checked })}
                       />
+                    </div>
+                    <div className="rc-row">
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-fg">{tt('autoLoadImages')}</div>
+                        <p className="mt-0.5 text-[12px] text-fg-3">
+                          {tt(config.imageProxy === 1 ? 'imagesDisabled' : 'autoLoadImagesHint')}
+                        </p>
+                      </div>
+                      <Switch aria-label={tt('autoLoadImages')} disabled={config.imageProxy === 1}
+                        checked={config.imageProxy !== 1 && uiPrefs.autoLoadImages}
+                        onChange={checked => updateUiPreferences({ autoLoadImages: checked })} />
                     </div>
 
                     <div className="rc-row flex-wrap">

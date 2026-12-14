@@ -76,6 +76,18 @@ it('旧缓存默认显示全域，刷新自动补列并合并部署、后台和�
 	expect(await website()).toMatchObject({ loginDomains: allDomains, domainList: allDomains });
 });
 
+it('旧站预览和图片配置自动迁移，替换默认值后无效配置不能覆盖已保存值', async () => {
+	db.exec(`ALTER TABLE setting DROP COLUMN tg_preview_minutes;
+		ALTER TABLE setting DROP COLUMN image_proxy;
+		ALTER TABLE setting DROP COLUMN image_max_mb;`);
+	expect(await settingService.query(context())).toMatchObject({ tgPreviewMinutes: 1440, imageProxy: 0, imageMaxMb: 10 });
+	await settingService.set(context(), { tgPreviewMinutes: 30, imageProxy: 1, imageMaxMb: 5 });
+	for (const patch of [{ tgPreviewMinutes: 0 }, { imageProxy: 2 }, { imageMaxMb: -1 }, { imageMaxMb: 1000 }]) {
+		await expect(settingService.set(context(), patch)).rejects.toMatchObject({ code: 400 });
+	}
+	expect(await settingService.query(context())).toMatchObject({ tgPreviewMinutes: 30, imageProxy: 1, imageMaxMb: 5 });
+});
+
 it('旧站直接保存可补列，域名规范化去重后保留首选顺序，清除选择恢复全域', async () => {
 	const selected = ['@b.test', '@a.test'];
 	await save(['@B.test', 'a.test', 'b.TEST']);

@@ -16,6 +16,7 @@ import {
 import { toast } from 'sonner'
 import { http, ApiError, getAssetUrl } from '@/lib/api'
 import { PROJECT_DOCS_URL } from '@/lib/project-links'
+import { DEFAULT_IMAGE_MB, IMAGE_LIMITS_MB } from '../../../../shared/mail-media.mts'
 import { Button, Input, Modal } from '@/components/ui'
 import { cn } from '@/lib/utils'
 import {
@@ -1197,6 +1198,16 @@ export default function SystemSettingsPage({
                 </SysRow>
                 <SysRow id="autoRefresh" label={tt('autoRefresh')} hint={tt('autoRefreshDesc')}>
                   {sw('autoRefresh', 2, 1)}
+                </SysRow>
+                <SysRow id="imageProxy" label={tt('imageProxy')} hint={tt('imageProxyHint')}>
+                  <Switch aria-label={tt('imageProxy')} checked={s.imageProxy === 0} disabled={!canSet || saving}
+                    onChange={on => changeField('imageProxy', on ? 0 : 1)} />
+                </SysRow>
+                <SysRow id="imageMaxMb" label={tt('imageMaxMb')} hint={tt('imageMaxHint')}>
+                  <Select label={tt('imageMaxMb')} value={s.imageMaxMb ?? DEFAULT_IMAGE_MB}
+                    options={IMAGE_LIMITS_MB.map(value => ({ value, label: `${value} MB` }))}
+                    onChange={value => changeField('imageMaxMb', value)}
+                    disabled={s.imageProxy !== 0 || !canSet || saving} className="w-28" />
                 </SysRow>
                 <SysRow id="send" label={tt('sendEmail')} hint={tt('sendEmailHint')}>
                   {sw('send')}

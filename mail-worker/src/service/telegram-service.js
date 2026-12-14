@@ -1,13 +1,5 @@
-import orm from '../entity/orm';
-import email from '../entity/email';
 import settingService from './setting-service';
-import dayjs from 'dayjs';
-import utc from 'dayjs/plugin/utc';
-import timezone from 'dayjs/plugin/timezone';
-dayjs.extend(utc);
-dayjs.extend(timezone);
-import { eq } from 'drizzle-orm';
-import jwtUtils from '../utils/jwt-utils';
+import { activeMediaMail, openMedia, telegramPreviewUrl } from '../security/mail-media';
 import emailMsgTemplate from '../template/email-msg';
 import emailTextTemplate from '../template/email-text';
 import emailHtmlTemplate from '../template/email-html';
@@ -16,32 +8,14 @@ import proxyService from './proxy-service';
 
 const telegramService = {
 
-	async getEmailContent(c, params) {
-
-		const { token } = params
-
-		const result = await jwtUtils.verifyToken(c, token);
-
-		if (!result) {
-			return emailTextTemplate('Access denied')
-		}
-
-		const emailRow = await orm(c).select().from(email).where(eq(email.emailId, result.emailId)).get();
-
-		if (emailRow) {
-
-			if (emailRow.content) {
-				// Telegram 网页预览：外链图改成 /proxy?url=，避免暴露打开者 IP。
-				const html = await proxyService.rewriteHtml(c, emailRow.content, emailRow.emailId);
-				return emailHtmlTemplate(html || '')
-			} else {
-				return emailTextTemplate(emailRow.text || '')
-			}
-
-		} else {
-			return emailTextTemplate('The email does not exist')
-		}
-
+	async getEmailContent(c, { token }, nonce) {
+		const grant = await openMedia(c.env, 'telegram', token);
+		if (!grant) return null;
+		const mail = await activeMediaMail(c.env, grant, true);
+		if (!mail) return null;
+		if (!mail.content) return emailTextTemplate(mail.text || '');
+		const html = await proxyService.rewriteHtml(c, mail, grant.expiresAt);
+		return emailHtmlTemplate(html, nonce);
 	},
 
 	async sendEmailToBot(c, email) {
@@ -52,20 +26,11 @@ const telegramService = {
 	/** 把一封邮件推送到指定的若干 Chat；返回 Telegram 拒绝投递（如用户屏蔽了机器人）的 Chat ID */
 	async sendEmailToChats(c, email, tgChatIds) {
 
-		const { tgBotToken, customDomain, tgMsgTo, tgMsgFrom, tgMsgText } = await settingService.query(c);
+		const { tgBotToken, customDomain, tgMsgTo, tgMsgFrom, tgMsgText, tgPreviewMinutes } = await settingService.query(c);
 		const forbidden = [];
 
-		const jwtToken = await jwtUtils.generateToken(c, { emailId: email.emailId })
-
-		const webAppUrl = customDomain ? `${domainUtils.toOssDomain(customDomain)}/api/telegram/getEmail/${jwtToken}` : 'https://www.cloudflare.com/404'
-		const inlineKeyboard = [
-			[
-				{
-					text: 'View',
-					web_app: { url: webAppUrl }
-				}
-			]
-		];
+		const webAppUrl = await telegramPreviewUrl(c, domainUtils.toOssDomain(customDomain), email, tgPreviewMinutes);
+		const inlineKeyboard = webAppUrl ? [[{ text: 'View', web_app: { url: webAppUrl } }]] : [];
 
 		if (email.code) {
 			inlineKeyboard.push([

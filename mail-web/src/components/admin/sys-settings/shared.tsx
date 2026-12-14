@@ -44,6 +44,9 @@ export interface SettingData {
   tgBotToken: string | null
   tgChatId: string
   tgBotStatus: number
+  tgPreviewMinutes: number
+  imageProxy: number
+  imageMaxMb: number
   forwardEmail: string
   forwardStatus: number
   ruleEmail: string

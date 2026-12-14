@@ -51,6 +51,8 @@ export const SEARCH_ENTRIES: SearchEntry[] = [
 
   { id: 'receive', section: 'email', group: 'mailCore', label: 'receiveEmail', hint: 'receiveEmailHint', keywords: 'receive' },
   { id: 'autoRefresh', section: 'email', group: 'mailCore', label: 'autoRefresh', hint: 'autoRefreshDesc', keywords: 'realtime websocket 实时' },
+  { id: 'imageProxy', section: 'email', group: 'mailCore', label: 'imageProxy', hint: 'imageProxyHint', keywords: 'proxy 远程图片 外链 隐私' },
+  { id: 'imageMaxMb', section: 'email', group: 'mailCore', label: 'imageMaxMb', hint: 'imageMaxHint', keywords: '图片大小 MB' },
   { id: 'send', section: 'email', group: 'mailCore', label: 'sendEmail', hint: 'sendEmailHint', keywords: 'send' },
   { id: 'noRecipient', section: 'email', group: 'mailCore', label: 'noRecipientTitle', hint: 'noRecipientDesc', keywords: 'catch-all' },
   { id: 'delivery', section: 'email', group: 'delivery', label: 'resendToken', hint: 'resendHint', keywords: 'cloudflare email sending 发件 发信 api key' },

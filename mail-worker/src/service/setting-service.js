@@ -18,6 +18,7 @@ import subWorkerStore from '../utils/sub-worker-store';
 import { hasSendflareToken, listSendflareTokens, setSendflareTokens } from './sendflare-token-service';
 import userPasskeys from './user-passkey-service';
 import { relyingParty } from '../utils/passkey-utils';
+import { DEFAULT_IMAGE_MB, DEFAULT_PREVIEW_MINUTES, IMAGE_LIMITS_MB, PREVIEW_MINUTES } from '../../../shared/mail-media.mts';
 
 const normalizeDomain = domain => String(domain || '').trim().replace(/^@/, '').toLowerCase();
 
@@ -39,6 +40,9 @@ export async function ensureSettingColumns(db) {
 		['passkey_register', 'INTEGER NOT NULL DEFAULT 0'],
 		['passkey_max', 'INTEGER NOT NULL DEFAULT 10'],
 		['password_login', 'INTEGER NOT NULL DEFAULT 0'],
+		['tg_preview_minutes', `INTEGER NOT NULL DEFAULT ${DEFAULT_PREVIEW_MINUTES}`],
+		['image_proxy', 'INTEGER NOT NULL DEFAULT 0'],
+		['image_max_mb', `INTEGER NOT NULL DEFAULT ${DEFAULT_IMAGE_MB}`],
 		['trash_retention_days', 'INTEGER NOT NULL DEFAULT 30']
 	]) {
 		if (columns.has(name)) continue;
@@ -50,6 +54,13 @@ export async function ensureSettingColumns(db) {
 		}
 	}
 	settingColumnsReady.add(db);
+}
+
+function withMediaDefaults(row) {
+	if (!PREVIEW_MINUTES.includes(row.tgPreviewMinutes)) row.tgPreviewMinutes = DEFAULT_PREVIEW_MINUTES;
+	if (!IMAGE_LIMITS_MB.includes(row.imageMaxMb)) row.imageMaxMb = DEFAULT_IMAGE_MB;
+	row.imageProxy ??= 0;
+	return row;
 }
 
 function withLoginDefaults(row) {
@@ -202,7 +213,7 @@ const settingService = {
 	async query(c) {
 
 		if (c.get?.('setting')) {
-			return withLoginDefaults(c.get('setting'));
+			return withMediaDefaults(withLoginDefaults(c.get('setting')));
 		}
 
 		const setting = await c.env.kv.get(KvConst.SETTING, { type: 'json' });
@@ -219,6 +230,7 @@ const settingService = {
 		setting.domainList = domains.map(item => '@' + item);
 		setting.loginDomains ??= null;
 		withLoginDefaults(setting);
+		withMediaDefaults(setting);
 		if (!validTrashRetentionDays(setting.trashRetentionDays)) setting.trashRetentionDays = 30;
 
 		let projectLink = c.env.project_link;
@@ -342,6 +354,11 @@ const settingService = {
 			if (!Object.keys(params.resendTokens).length) delete params.resendTokens;
 		}
 		if (!Object.keys(params).length) return;
+		for (const [field, values] of Object.entries({ tgPreviewMinutes: PREVIEW_MINUTES, imageProxy: [0, 1], imageMaxMb: IMAGE_LIMITS_MB })) {
+			if (!Object.hasOwn(params, field)) continue;
+			if (!values.includes(params[field])) throw new BizError(t('invalidMediaPolicy'), 400);
+			await ensureSettingColumns(c.env.db);
+		}
 		const checks = await loginChecks(c, params);
 		delete params.proof;
 		if (Object.hasOwn(params, 'trashRetentionDays')) {
@@ -500,6 +517,7 @@ const settingService = {
 			trashRetentionDays: settingRow.trashRetentionDays,
 			addEmailVerify: settingRow.addEmailVerify,
 			addVerifyOpen: settingRow.addVerifyOpen,
+			imageProxy: settingRow.imageProxy,
 			passkeyRegister: settingRow.passkeyRegister,
 			passkeyMax: settingRow.passkeyMax,
 			send: settingRow.send,

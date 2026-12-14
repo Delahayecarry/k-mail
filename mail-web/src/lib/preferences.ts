@@ -642,6 +642,7 @@ export interface UiPreferences extends Omit<Appearance, 'mode'> {
   mailboxRailWidth: number
   mailboxLayout: MailboxLayoutPref
   translateMode: TranslateModePref
+  autoLoadImages: boolean
 }
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
@@ -659,6 +660,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   fontScale: 'default',
   readerTheme: 'auto',
   translateMode: 'replace',
+  autoLoadImages: true,
 }
 
 const STORAGE_KEY = 'kmail_ui_prefs_v1'
@@ -727,6 +729,7 @@ function normalizePreferences(raw: unknown): UiPreferences {
     translateMode: VALID_TRANSLATE_MODES.has(obj.translateMode as TranslateModePref)
       ? (obj.translateMode as TranslateModePref)
       : DEFAULT_UI_PREFERENCES.translateMode,
+    autoLoadImages: typeof obj.autoLoadImages === 'boolean' ? obj.autoLoadImages : DEFAULT_UI_PREFERENCES.autoLoadImages,
   }
 }
 

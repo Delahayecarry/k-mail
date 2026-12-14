@@ -5,9 +5,24 @@ import userContext from '../security/user-context';
 import result from '../model/result';
 
 app.get('/telegram/getEmail/:token', async (c) => {
-	const content = await telegramService.getEmailContent(c, c.req.param());
-	c.header('Cache-Control', 'public, max-age=3600, immutable');
-	c.header('Content-Security-Policy', `default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'`);
+	const nonce = crypto.randomUUID().replaceAll('-', '');
+	const content = await telegramService.getEmailContent(c, c.req.param(), nonce);
+	c.header('Cache-Control', 'private, no-store');
+	c.header('Referrer-Policy', 'no-referrer');
+	c.header('X-Robots-Tag', 'noindex, nofollow, noarchive');
+	if (!content) {
+		const zh = !c.req.header('accept-language') || c.req.header('accept-language').startsWith('zh');
+		c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+		return c.html(`<!doctype html><html lang="${zh ? 'zh' : 'en'}"><meta charset="utf-8">
+			<meta name="viewport" content="width=device-width,initial-scale=1">
+			<title>K-Mail</title><style>body{font:16px/1.6 system-ui;color-scheme:light dark;text-align:center;
+			margin:15vh auto;padding:24px}h1{font-size:21px}a{display:inline-block;background:#4544cf;border-radius:24px;
+			padding:10px 22px;text-decoration:none;color:white;margin-top:12px}</style>
+			<h1>${zh ? '邮件预览链接已过期或失效' : 'Email preview expired or unavailable'}</h1>
+			<p>${zh ? '请登录邮箱查看原始邮件。' : 'Sign in to your mailbox to view the original email.'}</p>
+			<a href="/" target="_blank" rel="noopener noreferrer">${zh ? '前往邮箱' : 'Open mailbox'}</a></html>`, 410);
+	}
+	c.header('Content-Security-Policy', `default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'`);
 	return c.html(content)
 });
 

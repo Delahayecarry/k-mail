@@ -4,6 +4,7 @@ import permService from './perm-service';
 import securityRateLimit from './security-rate-limit-service';
 import emailUtils from '../utils/email-utils';
 import { EMAIL_LIST_TEXT_LEN } from '../lib/email-list-columns';
+import proxyService from './proxy-service';
 
 const MAX_HOURS = 168;
 const MAX_ACTIVE_LINKS = 10;
@@ -144,7 +145,7 @@ const mailShareService = {
 
 		const digest = await hashToken(token);
 		const link = await c.env.db.prepare(`SELECT a.email, a.expire_time AS accountExpireTime, u.email AS ownerEmail,
-			s.user_id AS userId, s.created_at AS createdAt, s.expires_at AS expiresAt
+			s.share_id AS shareId, s.user_id AS userId, s.account_id AS accountId, s.created_at AS createdAt, s.expires_at AS expiresAt
 			${JOINS} WHERE s.token_hash = ? AND ${ACTIVE}`).bind(digest, Date.now()).first();
 		if (!link) throw unavailable();
 
@@ -160,7 +161,8 @@ const mailShareService = {
 			if (Number.isFinite(accountExpireAt)) expiresAt = Math.min(expiresAt, accountExpireAt);
 		}
 
-		return { digest, email: link.email, createdAt: link.createdAt, expiresAt };
+		return { digest, email: link.email, createdAt: link.createdAt, expiresAt,
+			shareId: link.shareId, userId: link.userId, accountId: link.accountId };
 	},
 
 	async read(c, params) {
@@ -206,7 +208,7 @@ const mailShareService = {
 
 	async content(c, params) {
 		const { token, emailId } = params || {};
-		const { digest } = await this.authorize(c, token);
+		const { digest, shareId, userId, accountId, expiresAt } = await this.authorize(c, token);
 		if (!isId(emailId)) throw unavailable();
 
 		const message = await c.env.db.prepare(`SELECT e.email_id AS emailId, e.name, e.send_email AS sendEmail,
@@ -219,7 +221,9 @@ const mailShareService = {
 			FROM attachments WHERE email_id = ? AND type = 0 ORDER BY att_id`)
 			.bind(message.emailId).all();
 
-		return { ...message, attList };
+		const detail = { ...message, userId, accountId };
+		await proxyService.attachImages(c, detail, { shareId, expiresAt });
+		return { ...message, attList, remoteImages: detail.remoteImages };
 	},
 
 	// 访客翻译：与 content 相同的校验，只取翻译需要的字段

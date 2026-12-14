@@ -17,7 +17,7 @@ export function MailReader({ onActionLink, ...props }: EmailDetailProps & {
   useEffect(() => {
     if (!id) return
     const cached = cache.current.get(id)
-    if (cached) {
+    if (cached && (!cached.remoteImages || cached.remoteImages.expiresAt > Date.now() + 5000)) {
       setLoaded(cached)
       return
     }

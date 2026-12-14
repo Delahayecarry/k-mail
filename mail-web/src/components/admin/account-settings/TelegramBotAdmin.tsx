@@ -9,10 +9,13 @@ import { DICT as SYS_DICT } from '../sys-settings/dict'
 import { TgBotProfileForm } from '../sys-settings/dialogs'
 import { TagInput, isNumeric, splitList, type SettingData } from '../sys-settings/shared'
 import { TelegramIcon } from './TelegramIcon'
+import { DEFAULT_PREVIEW_MINUTES, PREVIEW_MINUTES } from '../../../../../shared/mail-media.mts'
 
 const DICT = {
   zh: {
     title: '站点机器人',
+    previewTtl: '邮件预览链接有效期',
+    previewHint: '适用于站点和个人机器人新生成的链接。到期后需登录邮箱查看，已推送的消息不会被删除。',
     adminOnly: '仅管理员可见',
     // 机器人
     botMissing: '还没有连接站点机器人',
@@ -67,6 +70,8 @@ const DICT = {
   },
   en: {
     title: 'Site bot',
+    previewTtl: 'Email preview link lifetime',
+    previewHint: 'Applies to new links from site and personal bots. After expiry, sign in to read the email. Telegram messages are not deleted.',
     adminOnly: 'Admins only',
     botMissing: 'No site bot connected',
     botMissingHint: 'Once connected, users can link Telegram in one click and create their own bot',
@@ -289,6 +294,19 @@ export function TelegramBotAdmin({
               </div>
             </div>
 
+            <div className="rc-row flex-wrap">
+              <div className="min-w-40 flex-1">
+                <div className="text-[13px] font-medium text-fg">{tt('previewTtl')}</div>
+                <p className="mt-0.5 text-[12px] text-fg-3">{tt('previewHint')}</p>
+              </div>
+              <Select label={tt('previewTtl')} className="w-32" disabled={saving}
+                value={setting.tgPreviewMinutes ?? DEFAULT_PREVIEW_MINUTES}
+                onChange={value => void saveSetting({ tgPreviewMinutes: value })}
+                options={PREVIEW_MINUTES.map(value => ({
+                  value, label: value < 60 ? `${value} ${lang === 'zh' ? '分钟' : 'min'}`
+                    : value > 1440 ? `${value / 1440} ${lang === 'zh' ? '天' : 'days'}` : `${value / 60} ${lang === 'zh' ? '小时' : 'h'}`
+                }))} />
+            </div>
             {hasToken && (
               <>
                 {/* 全站推送 */}

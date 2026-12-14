@@ -665,7 +665,7 @@ export default function AllEmailPage({ lang, config, hasPerm, user }: AdminPageP
     const req = ++detailReq.current
     setOpenRow(row)
     const cached = fullCache.current.get(id)
-    if (cached) {
+    if (cached && (!cached.remoteImages || cached.remoteImages.expiresAt > Date.now() + 5000)) {
       setDetail({ ...row, ...cached })
       setDetailLoading(false)
       return

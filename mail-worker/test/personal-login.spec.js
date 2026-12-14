@@ -11,6 +11,8 @@ import { needsRenewal } from '../../shared/session-renewal.mts';
 import userService from '../src/service/user-service';
 import regKeyService from '../src/service/reg-key-service';
 import accountService from '../src/service/account-service';
+import proxyService from '../src/service/proxy-service';
+import { imagePath } from '../../shared/mail-media.mts';
 import { authenticator, localD1, origin } from './passkey-fixture';
 
 let db, env, session, device;
@@ -209,6 +211,28 @@ it('临近过期只续期当前设备，旧 JWT 按期失效，退出后新旧�
 	expect((await refresh(session)).code).toBe(401);
 	expect((await call('/logout', undefined, renewed, 'DELETE')).code).toBe(200);
 	expect((await refresh(renewed)).code).toBe(401);
+});
+
+it('只有可阅读的邮件详情带图片授权，撤销网页会话后旧图片链接不再出站', async () => {
+	db.exec(`ALTER TABLE email ADD COLUMN sender_email TEXT;
+		ALTER TABLE email ADD COLUMN code TEXT;
+		ALTER TABLE email ADD COLUMN unread INTEGER DEFAULT 0;
+		INSERT INTO account (email, user_id) VALUES ('member@example.com', 1), ('other@example.com', 2);
+		INSERT INTO email (account_id, user_id, content) VALUES
+			(1, 1, '<img src="https://images.example.org/banner.png">'),
+			(2, 2, '<img src="https://images.example.org/other.png">')`);
+	expect((await call('/email/detail?emailId=2', undefined, session)).code).toBe(404);
+	const { data } = await call('/email/detail?emailId=1', undefined, session);
+	const url = 'https://images.example.org/banner.png';
+	expect(Object.keys(data.remoteImages.tokens)).toEqual([url]);
+	expect(data.content).toBe(`<img src="${url}">`);
+	const path = imagePath(url, data.remoteImages.tokens[url]);
+	const fetcher = vi.fn();
+	vi.stubGlobal('fetch', fetcher);
+	expect((await call('/logout', undefined, session, 'DELETE')).code).toBe(200);
+	const denied = await proxyService.fetchImage(env, new Request(new URL(path, origin)));
+	expect(denied.status).toBe(403);
+	expect(fetcher).not.toHaveBeenCalled();
 });
 
 it('管理员重置密码撤销全部设备，已通过旧密码校验的并发登录不能补签新会话', async () => {

@@ -1,6 +1,6 @@
 import { parseHTML } from 'linkedom';
 
-export default function emailHtmlTemplate(html) {
+export default function emailHtmlTemplate(html, nonce) {
 
 	const { document } = parseHTML(html);
 	document.querySelectorAll('script').forEach(script => script.remove());
@@ -57,7 +57,7 @@ export default function emailHtmlTemplate(html) {
         <div id='container' class='content-html'></div>
     </div>
 
-    <script>
+    <script nonce="${nonce}">
 
         function renderHTML(html) {
             const container = document.getElementById('container');

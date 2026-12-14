@@ -114,6 +114,7 @@ const zh = {
 	notEmailDomain: '非法邮箱域名',
 	emptyRegKey: '注册码不能为空',
 	invalidRegKey: '注册码无效或已失效',
+	invalidMediaPolicy: '预览有效期或远程图片设置无效',
 	notExistRegKey: '注册码不存在',
 	noRegKeyTotal: '注册码使用次数已耗尽',
 	noRegKeyCount: '注册码剩余次数不足',
