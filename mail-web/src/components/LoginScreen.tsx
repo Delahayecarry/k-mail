@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import {
   AnimatePresence,
   motion,
@@ -569,13 +569,14 @@ export function LoginScreen({
     mouseY.set(-300)
   }, [mouseX, mouseY])
 
-  const submitRef = useRef<() => void>(() => {})
+  const requiresVerification = mode === 'login'
+    ? isVerifyRequired(config.loginVerify, verifyOpen.login)
+    : isVerifyRequired(config.registerVerify, verifyOpen.register)
   const gate = useTurnstileGate({
     siteKey: config.siteKey,
     lang,
-    onVerified: () => submitRef.current(),
+    scope: !preview && allowPassword && !bindUserId && !oauthLoading && requiresVerification ? mode : null,
   })
-  const { clear: clearGate } = gate
 
   useEffect(() => {
     setVerifyOpen({
@@ -583,10 +584,6 @@ export function LoginScreen({
       register: !!config.regVerifyOpen,
     })
   }, [config.loginVerifyOpen, config.regVerifyOpen])
-
-  useEffect(() => {
-    clearGate()
-  }, [mode, clearGate])
 
   useEffect(() => {
     if (preview) return
@@ -613,7 +610,6 @@ export function LoginScreen({
 
   async function submitPasskey() {
     if (busy || !passkey?.available) return
-    clearGate()
     setPasskeyLoading(true)
     const token = localStorage.getItem('token')
     const unchanged = () => token === localStorage.getItem('token')
@@ -642,9 +638,7 @@ export function LoginScreen({
       toast.error(at('emptyPwd'))
       return
     }
-    if (gate.block(isVerifyRequired(config.loginVerify, verifyOpen.login))) return
-
-    const token = gate.token()
+    const token = gate.token
     setLoading(true)
     try {
       const res = await api.login(email, password, token)
@@ -653,7 +647,12 @@ export function LoginScreen({
       toast.error(errMessage(err))
       const code = err instanceof ApiError ? err.code : undefined
       if (code === 400) setVerifyOpen((v) => ({ ...v, login: true }))
-      gate.fail(code, !!token)
+      // 按次数验证时，失败的密码尝试也会占用额度。下一次提交前同步该 IP 的最新状态。
+      if (!token && code === 501 && config.loginVerify === 2) {
+        const latest = await api.getWebsiteConfig().catch(() => null)
+        if (latest?.loginVerifyOpen) setVerifyOpen(v => ({ ...v, login: true }))
+      }
+      if (token) gate.reset()
     } finally {
       setLoading(false)
     }
@@ -691,9 +690,7 @@ export function LoginScreen({
       toast.error(at('emptyRegKey'))
       return
     }
-    if (gate.block(isVerifyRequired(config.registerVerify, verifyOpen.register))) return
-
-    const token = gate.token()
+    const token = gate.token
     setLoading(true)
     try {
       const res = await api.register({
@@ -711,7 +708,7 @@ export function LoginScreen({
       toast.error(errMessage(err))
       const code = err instanceof ApiError ? err.code : undefined
       if (code === 400) setVerifyOpen((v) => ({ ...v, register: true }))
-      gate.fail(code, !!token)
+      if (token) gate.reset()
       setLoading(false)
       return
     }
@@ -733,15 +730,10 @@ export function LoginScreen({
     }
   }
 
-  function submit() {
-    if (busy || preview || !allowPassword) return
-    void (mode === 'login' ? submitLogin() : submitRegister())
-  }
-  submitRef.current = submit
-
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    submit()
+    if (busy || preview || !allowPassword || bindUserId || !gate.ready) return
+    void (mode === 'login' ? submitLogin() : submitRegister())
   }
 
   const features = [
@@ -889,7 +881,8 @@ export function LoginScreen({
           type="submit"
           whileHover={prefersReducedMotion ? undefined : { scale: 1.008 }}
           whileTap={prefersReducedMotion ? undefined : { scale: 0.985 }}
-          disabled={busy}
+          disabled={busy || !gate.ready}
+          title={!gate.ready ? at('botVerify') : undefined}
           className="group/btn relative mt-3 flex h-11 w-full items-center justify-center gap-2 overflow-hidden rounded-xl bg-accent px-5 text-sm font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_6px_20px_-4px_var(--c-accent-glow)] transition-colors hover:bg-accent-hover disabled:pointer-events-none disabled:opacity-55 cursor-pointer"
         >
           <span

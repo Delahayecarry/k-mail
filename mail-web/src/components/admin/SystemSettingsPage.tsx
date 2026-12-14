@@ -29,7 +29,8 @@ import {
 import { PageSkeleton } from './PageBoundary'
 import { useOwnerApproval } from './owner-passkey'
 import { cacheSettingsPreview, clearSettingsPreview, readSettingsPreview } from './sys-settings/preview'
-import { DICT, fmt, type DictKey } from './sys-settings/dict'
+import { DICT, fmt } from './sys-settings/dict'
+import { TurnstilePanel, policies, type VerifyCountField } from './sys-settings/turnstile'
 import {
   SYS_SETTING_SECTIONS,
   SYS_SUBGROUP_LABELS,
@@ -88,7 +89,6 @@ import {
   WebhookForm,
   type OAuthKey,
   type TokenField,
-  type VerifyCountField,
 } from './sys-settings/dialogs'
 
 const TRASH_DAY_PRESETS = [1, 3, 7, 15, 30, 60, 90]
@@ -172,18 +172,8 @@ const OAUTH_PLATFORMS: Array<{ key: OAuthKey; label: string; icon: ReactNode }> 
   { key: 'linuxdo', label: 'LinuxDo', icon: <LinuxDoIcon /> },
 ]
 
-function maskSiteKey(value: string | null | undefined) {
-  return value ? `${String(value).slice(0, 6)}******` : ''
-}
-
 function errMsg(err: unknown) {
   return err instanceof ApiError || err instanceof Error ? err.message : String(err)
-}
-
-const VERIFY_ROW: Record<VerifyCountField, string> = {
-  regVerifyCount: 'registerVerify',
-  loginVerifyCount: 'loginVerify',
-  addVerifyCount: 'addEmailVerify',
 }
 
 /** 弹窗保存后在对应设置行上显示「已保存」 */
@@ -193,7 +183,7 @@ function dialogRowId(d: DialogState): string {
     case 'deliveryTokenList':
       return DELIVERY_PROVIDERS[d.field].row
     case 'verify':
-      return VERIFY_ROW[d.field]
+      return policies[d.field].mode
     case 'oauth':
       return `oauth-${d.platform}`
     case 'turnstile':
@@ -639,38 +629,6 @@ export default function SystemSettingsPage({
     </Button>
   )
 
-  const verifyOptions = [
-    { value: 0, label: tt('enable') },
-    { value: 1, label: tt('disable') },
-    { value: 2, label: tt('rulesVerify') },
-  ]
-
-  const verifyRow = (label: DictKey, field: NumberKey, countField: VerifyCountField) =>
-    setting && (
-      <SysRow
-        id={field}
-        label={tt(label)}
-        hint={fmt(tt('verifyHint'), { count: setting[countField] ?? 1 })}
-      >
-        <Button
-          variant="soft"
-          size="sm"
-          title={fmt(tt('rulesVerifyTitle'), { count: setting[countField] ?? 1 })}
-          disabled={!canSet}
-          onClick={() => openDialog({ type: 'verify', field: countField })}
-        >
-          {fmt(tt('verifyCountBtn'), { count: setting[countField] ?? 1 })}
-        </Button>
-        <Select
-          value={setting[field]}
-          onChange={(v) => changeField(field, v)}
-          options={verifyOptions}
-          disabled={!canSet || saving}
-          className="w-28"
-        />
-      </SysRow>
-    )
-
   const renderDialog = () => {
     if (!dialog || !setting) return null
     const base = { setting, saving, onSave: dialogSave, tt, canSet }
@@ -788,7 +746,7 @@ export default function SystemSettingsPage({
         }
       case 'verify':
         return {
-          title: fmt(tt('rulesVerifyTitle'), { count: setting[dialog.field] ?? 1 }),
+          title: fmt(tt('rulesVerifyTitle'), { name: tt(policies[dialog.field].label) }),
           body: <VerifyCountForm key={dialog.field} {...base} field={dialog.field} />,
         }
       case 'turnstile':
@@ -1377,48 +1335,10 @@ export default function SystemSettingsPage({
 
           {/* ==================== 6. Turnstile 人机验证 ==================== */}
           {activeSection === 'turnstile' && (
-            <>
-              <SettingGroup id="turnstilePolicy" title={sg.turnstilePolicy}>
-                {verifyRow('signUpVerification', 'registerVerify', 'regVerifyCount')}
-                {verifyRow('loginVerification', 'loginVerify', 'loginVerifyCount')}
-                {verifyRow('addEmailVerification', 'addEmailVerify', 'addVerifyCount')}
-              </SettingGroup>
-
-              <SettingGroup id="turnstileKeys" title={sg.turnstileKeys}>
-                <SysRow id="siteKey" label={tt('siteKey')}>
-                  <span className="font-mono text-xs text-fg-2">
-                    {maskSiteKey(s.siteKey) || (
-                      <span className="font-sans text-fg-3">{tt('notSet')}</span>
-                    )}
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={!canSet}
-                    onClick={() => openDialog({ type: 'turnstile' })}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    {tt('edit')}
-                  </Button>
-                </SysRow>
-                <SysRow id="secretKey" label={tt('secretKey')}>
-                  <span className="font-mono text-xs text-fg-2">
-                    {s.secretKey || (
-                      <span className="font-sans text-fg-3">{tt('notSet')}</span>
-                    )}
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={!canSet}
-                    onClick={() => openDialog({ type: 'turnstile' })}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    {tt('edit')}
-                  </Button>
-                </SysRow>
-              </SettingGroup>
-            </>
+            <TurnstilePanel setting={s} lang={lang} tt={tt} canSet={canSet} saving={saving}
+              onKeys={() => openDialog({ type: 'turnstile' })}
+              onLimit={field => openDialog({ type: 'verify', field })}
+              onMode={changeField} />
           )}
 
           {/* ==================== 7. 系统公告 ==================== */}

@@ -378,22 +378,26 @@ export function Segmented<V extends string | number>({
   onChange,
   options,
   disabled,
+  label,
 }: {
   value: V
   onChange: (v: V) => void
-  options: Array<{ value: V; label: string }>
+  options: Array<{ value: V; label: string; disabled?: boolean }>
   disabled?: boolean
+  label?: string
 }) {
   return (
-    <div className={cn('inline-flex rounded-full bg-surface-2 p-0.5', disabled && 'opacity-50')}>
+    <div role="group" aria-label={label} className={cn('inline-flex rounded-full bg-surface-2 p-0.5', disabled && 'opacity-50')}>
       {options.map((o) => (
         <button
           key={String(o.value)}
           type="button"
-          disabled={disabled}
+          aria-pressed={value === o.value}
+          disabled={disabled || o.disabled}
           onClick={() => onChange(o.value)}
           className={cn(
             'rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed',
+            !disabled && o.disabled && 'opacity-50',
             value === o.value ? 'bg-surface text-fg shadow-card' : 'text-fg-3 hover:text-fg'
           )}
         >

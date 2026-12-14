@@ -3,6 +3,7 @@ export interface TurnstileRenderOptions {
   theme?: 'light' | 'dark' | 'auto'
   language?: string
   size?: 'normal' | 'flexible' | 'compact'
+  retry?: 'never' | 'auto'
   callback?: (token: string) => void
   'expired-callback'?: () => void
   'timeout-callback'?: () => void
@@ -60,18 +61,6 @@ export function loadTurnstile(): Promise<TurnstileApi> {
   if (loadPromise) return loadPromise
   document.querySelectorAll(SCRIPT_SELECTOR).forEach((s) => s.remove())
   loadPromise = inject(SCRIPT_URL).catch((err) => {
-    loadPromise = null
-    throw err
-  })
-  return loadPromise
-}
-
-/** 脚本异常时强制重新加载（对应 mail-vue reloadTurnstileScript） */
-export function reloadTurnstile(): Promise<TurnstileApi> {
-  document.querySelectorAll(SCRIPT_SELECTOR).forEach((s) => s.remove())
-  // SDK 检查的是属性是否存在，必须 delete 而不是赋 undefined
-  delete window.turnstile
-  loadPromise = inject(`${SCRIPT_URL}&retry=${Date.now()}`).catch((err) => {
     loadPromise = null
     throw err
   })

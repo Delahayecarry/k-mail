@@ -260,6 +260,47 @@ it('邀请码可选时保留默认角色注册，达到人机验证阈值后下�
 	expect((await register('another')).code).toBe(400);
 });
 
+it('Turnstile 测试仅允许设置管理员使用已保存的密钥，不改变业务验证次数', async () => {
+	const path = '/setting/turnstileTest';
+	const body = { token: 'local-response', secretKey: 'ignored' };
+	const verify = vi.fn(async () => Response.json({ success: true }));
+	vi.stubGlobal('fetch', verify);
+	expect((await call(path, body)).code).toBe(401);
+	expect((await call(path, body, session)).code).toBe(403);
+	env.admin = email;
+	expect((await call(path, body, session)).code).toBe(400);
+	expect(verify).not.toHaveBeenCalled();
+	await env.kv.put(kvConst.SETTING, JSON.stringify({
+		emailPrefixFilter: '', siteKey: 'test-site', secretKey: 'saved-test-secret'
+	}));
+	const result = await call(path, body, session);
+	expect(result).toEqual({ code: 200, message: 'success', data: null });
+	const [url, options] = verify.mock.calls[0];
+	expect(url).toBe('https://challenges.cloudflare.com/turnstile/v0/siteverify');
+	expect(Object.fromEntries(options.body)).toEqual({ response: body.token, secret: 'saved-test-secret' });
+	expect(db.prepare('SELECT COUNT(*) AS n FROM verify_record').get().n).toBe(0);
+	verify.mockResolvedValueOnce(Response.json({ success: false, 'error-codes': ['invalid-input-secret'] }));
+	expect(await call(path, body, session)).toEqual({ code: 400, message: 'Cloudflare rejected the saved secret key. Check your widget keys.' });
+	verify.mockRejectedValueOnce(new Error('internal detail'));
+	expect((await call(path, body, session)).code).toBe(503);
+});
+
+it('密码登录必须通过 Turnstile，通行密钥使用独立的凭证验证流程', async () => {
+	await bind();
+	await env.kv.put(kvConst.SETTING, JSON.stringify({
+		emailPrefixFilter: '', loginVerify: 0, siteKey: 'test-site', secretKey: 'saved-test-secret'
+	}));
+	const verify = vi.fn().mockResolvedValueOnce(Response.json({ success: false, 'error-codes': ['timeout-or-duplicate'] }))
+		.mockResolvedValueOnce(Response.json({ success: true }));
+	vi.stubGlobal('fetch', verify);
+	expect((await signIn()).code).toBe(200);
+	expect((await call('/login', { email, password })).code).toBe(400);
+	expect(verify).not.toHaveBeenCalled();
+	expect((await call('/login', { email, password, token: 'stale' })).code).toBe(400);
+	expect((await call('/login', { email, password, token: 'fresh' })).code).toBe(200);
+	expect(verify).toHaveBeenCalledTimes(2);
+});
+
 it('人机验证先于邀请码和邮箱查询，成功注册后最后一个名额不能重复使用', async () => {
 	await env.kv.put(kvConst.SETTING, JSON.stringify({ emailPrefixFilter: '', regKey: 0, registerVerify: 0 }));
 	db.exec(`INSERT INTO reg_key (code, count, role_id, expire_time) VALUES ('invite', 1, 1, '2099-01-01 00:00:00')`);

@@ -91,28 +91,22 @@ export function CreateMailboxModal({
       : cleanPrefix.length < minLen
         ? t('prefixTooShort').replace('{n}', String(minLen))
         : ''
-  const canSubmit = Boolean(domain && cleanPrefix) && !prefixError && !loading
-
-  const submitRef = useRef<() => void>(() => {})
   const gate = useTurnstileGate({
     siteKey: verify?.siteKey,
     lang,
-    onVerified: () => submitRef.current(),
+    scope: open && verify?.required ? 'mailbox' : null,
   })
-  const { clear: clearGate } = gate
+  const canSubmit = Boolean(domain && cleanPrefix) && !prefixError && !loading && gate.ready
 
   useEffect(() => {
-    if (!open) {
-      clearGate()
-      return
-    }
+    if (!open) return
     setPrefix('')
     setTouched(false)
     setSuggestions(randomSuggestions())
     setNow(Date.now())
     const id = window.setTimeout(() => inputRef.current?.focus(), 60)
     return () => window.clearTimeout(id)
-  }, [open, clearGate])
+  }, [open])
 
   // 粘贴或输入完整地址时，自动拆出前缀并切换到对应域名
   function handlePrefixChange(raw: string) {
@@ -142,14 +136,11 @@ export function CreateMailboxModal({
       toast.error(authText(lang, 'notEmail'))
       return
     }
-    if (gate.block(!!verify?.required)) return
-
-    const token = gate.token()
+    const token = gate.token
     setLoading(true)
     try {
       const acc = await api.addAccount(email, ttlMinutes, token || undefined)
       verify?.setOpen(!!acc.addVerifyOpen)
-      gate.clear()
       localStorage.setItem(CREATE_PREFS_KEY, JSON.stringify({ domain, ttl: ttlMinutes }))
       toast.success(`${t('createdSuccess')}: ${acc.email}`)
       setPrefix('')
@@ -159,12 +150,11 @@ export function CreateMailboxModal({
       toast.error(err?.message || 'Failed')
       const code = typeof err?.code === 'number' ? err.code : undefined
       if (code === 400) verify?.setOpen(true)
-      gate.fail(code, !!token)
+      if (token) gate.reset()
     } finally {
       setLoading(false)
     }
   }
-  submitRef.current = submit
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()

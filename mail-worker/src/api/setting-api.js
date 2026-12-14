@@ -5,6 +5,7 @@ import userContext from "../security/user-context";
 import mailDomainService from '../service/mail-domain-service';
 import subWorkerService from '../service/sub-worker-service';
 import upstreamService from '../service/upstream-service';
+import turnstileService from '../service/turnstile-service';
 
 app.put('/setting/set', async (c) => {
 	await settingService.set(c, await c.req.json());
@@ -14,6 +15,13 @@ app.put('/setting/set', async (c) => {
 app.get('/setting/query', async (c) => {
 	const setting = await settingService.get(c);
 	return c.json(result.ok(setting));
+});
+
+// 仅验证当前站点已保存的配置，不接收密钥，不消费任何业务操作的次数。
+app.post('/setting/turnstileTest', async c => {
+	const input = await c.req.json().catch(() => null);
+	await turnstileService.verify(c, input?.token, { diagnostic: true });
+	return c.json(result.ok());
 });
 
 app.get('/setting/runtime', async (c) => {

@@ -6,6 +6,7 @@ import { Button, Input } from '@/components/ui'
 import { cn } from '@/lib/utils'
 import { Checkbox, Field, SearchInput, Select, Switch, Textarea, TableState, Table, THead, TH, TBody, TR, TD, IconAction } from '../kit'
 import { fmt, type Tt } from './dict'
+import { policies, ruleHint, TurnstileSetup, type VerifyCountField } from './turnstile'
 import {
   DialogFooter,
   FormStack,
@@ -885,20 +886,35 @@ export function S3Form({ setting, saving, onSave, tt, canSet, onClear }: BasePro
 
 /* ------------------------------ 人机验证次数 ------------------------------ */
 
-export type VerifyCountField = 'regVerifyCount' | 'loginVerifyCount' | 'addVerifyCount'
-
 export function VerifyCountForm({ setting, saving, onSave, tt, canSet, field }: BaseProps & { field: VerifyCountField }) {
-  const [count, setCount] = useState(Math.max(1, setting[field] || 1))
-  const submit = () => onSave({ [field]: count || 1 })
+  const [draft, setDraft] = useState(String(setting[field] || 1))
+  const count = Number(draft)
+  const valid = /^\d+$/.test(draft) && count >= 1 && Number.isSafeInteger(count + 1)
+  const disabled = saving || !canSet || !valid || !setting.siteKey || !setting.secretKey
   return (
-    <>
-      <Field label={tt('verifyCountLabel')} hint={fmt(tt('rulesVerifyTitle'), { count })}>
-        <NumberField value={count} onChange={setCount} min={1} onEnter={submit} className="w-40" />
+    <form onSubmit={e => {
+      e.preventDefault()
+      if (!disabled) void onSave({ [policies[field].mode]: 2, [field]: count })
+    }}>
+      <Field label={tt('verifyCountLabel')} hint={tt('verifyReset')}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input autoFocus inputMode="numeric" aria-label={tt('verifyCountLabel')} aria-invalid={!valid}
+            value={draft} onChange={e => setDraft(e.target.value)} className="w-24 tabular-nums" />
+          {[1, 3, 5, 10].map(n => (
+            <Button key={n} size="sm" variant={n === count ? 'soft' : 'secondary'} aria-pressed={n === count}
+              onClick={() => setDraft(String(n))}>{n}</Button>
+          ))}
+        </div>
       </Field>
+      <p role="status" className={cn('mt-4 rounded-xl bg-surface-2 px-3 py-2.5 text-xs leading-relaxed', valid ? 'text-fg-2' : 'text-red-500')}>
+        {valid ? ruleHint(tt, field, count) : tt('verifyCountInvalid')}
+      </p>
       <DialogFooter>
-        <SaveButton saving={saving} disabled={!canSet} onClick={submit} tt={tt} />
+        <Button type="submit" variant="primary" disabled={disabled}>
+          {saving && <Loader2 className="size-4 animate-spin" />}{tt('save')}
+        </Button>
       </DialogFooter>
-    </>
+    </form>
   )
 }
 
@@ -907,24 +923,41 @@ export function VerifyCountForm({ setting, saving, onSave, tt, canSet, field }: 
 export function TurnstileForm({ setting, saving, onSave, tt, canSet }: BaseProps) {
   const [siteKey, setSiteKey] = useState(setting.siteKey || '')
   const [secretKey, setSecretKey] = useState('')
-  const submit = () => onSave({ siteKey, secretKey })
-  const enter = (e: KeyboardEvent) => {
-    if (e.key === 'Enter') submit()
-  }
+  const [remove, setRemove] = useState(false)
+  const changedSite = siteKey.trim() !== setting.siteKey
+  const needsSecret = changedSite || !setting.secretKey
+  const hasKeys = !!(setting.siteKey || setting.secretKey)
+  const inUse = Object.values(policies).some(({ mode }) => setting[mode] === 0 || setting[mode] === 2)
+  const secret = secretKey.trim()
+  const disabled = !canSet || saving || (remove ? inUse : !siteKey.trim() || !secret || secret === '******')
   return (
-    <>
+    <form onSubmit={e => {
+      e.preventDefault()
+      if (disabled) return
+      void onSave(remove ? { siteKey: '', secretKey: '' } : { siteKey: siteKey.trim(), secretKey: secret })
+    }}>
       <FormStack>
-        <Field label="Site key">
-          <Input autoFocus value={siteKey} placeholder="Site key" onChange={(e) => setSiteKey(e.target.value)} onKeyDown={enter} />
+        <TurnstileSetup tt={tt} />
+        <Field label={tt('siteKey')}>
+          <Input autoFocus aria-label={tt('siteKey')} disabled={remove} value={siteKey} placeholder="Site key" autoComplete="off"
+            spellCheck={false} onChange={e => setSiteKey(e.target.value)} />
         </Field>
-        <Field label="Secret key" hint={tt('turnstileSecretHint')}>
-          <Input value={secretKey} placeholder={setting.secretKey || 'Secret key'} onChange={(e) => setSecretKey(e.target.value)} onKeyDown={enter} />
+        <Field label={tt('secretKey')} hint={tt(!needsSecret ? 'turnstileSecretHint' : setting.secretKey ? 'turnstileReplaceHint' : 'turnstilePairHint')}>
+          <Input type="password" aria-label={tt('secretKey')} disabled={remove} value={secretKey} autoComplete="new-password"
+            placeholder={needsSecret ? 'Secret key' : '••••••••'} onChange={e => setSecretKey(e.target.value)} />
         </Field>
+        {hasKeys && inUse && <p className="text-xs text-fg-3">{tt('turnstileRemoveHint')}</p>}
       </FormStack>
-      <DialogFooter>
-        <SaveButton saving={saving} disabled={!canSet} onClick={submit} tt={tt} />
+      <DialogFooter left={hasKeys && !inUse && (
+        <Button variant="ghost" size="sm" disabled={!canSet || saving} onClick={() => setRemove(!remove)}>
+          {tt(remove ? 'cancel' : 'turnstileRemove')}
+        </Button>
+      )}>
+        <Button type="submit" variant={remove ? 'danger' : 'primary'} disabled={disabled}>
+          {saving && <Loader2 className="size-4 animate-spin" />}{tt(remove ? 'turnstileRemove' : 'save')}
+        </Button>
       </DialogFooter>
-    </>
+    </form>
   )
 }
 

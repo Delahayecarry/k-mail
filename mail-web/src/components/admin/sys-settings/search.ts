@@ -67,10 +67,9 @@ export const SEARCH_ENTRIES: SearchEntry[] = [
   { id: 's3', section: 'storage', group: 'storageEngine', label: 's3Configuration', hint: 's3Hint', keywords: 'bucket endpoint access key region' },
 
   { id: 'registerVerify', section: 'turnstile', group: 'turnstilePolicy', label: 'signUpVerification', keywords: 'captcha 人机' },
-  { id: 'loginVerify', section: 'turnstile', group: 'turnstilePolicy', label: 'loginVerification', keywords: 'captcha 人机' },
+  { id: 'loginVerify', section: 'turnstile', group: 'turnstilePolicy', label: 'loginVerification', keywords: 'captcha 人机 登录验证 passkey 免验证 次数 threshold' },
   { id: 'addEmailVerify', section: 'turnstile', group: 'turnstilePolicy', label: 'addEmailVerification', keywords: 'captcha 人机' },
-  { id: 'siteKey', section: 'turnstile', group: 'turnstileKeys', label: 'siteKey', keywords: 'turnstile' },
-  { id: 'secretKey', section: 'turnstile', group: 'turnstileKeys', label: 'secretKey', keywords: 'turnstile' },
+  { id: 'siteKey', section: 'turnstile', group: 'turnstileKeys', label: 'addTurnstileSecret', keywords: 'turnstile site key secret key 测试验证 cloudflare' },
 
   { id: 'noticePopup', section: 'notice', group: 'noticeConfig', label: 'noticePopup', hint: 'noticePopupHint', keywords: 'announcement notice 公告' },
   { id: 'popUp', section: 'notice', group: 'noticeConfig', label: 'popUp', hint: 'popUpHint', keywords: 'preview 预览' },
