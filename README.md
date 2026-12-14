@@ -38,6 +38,8 @@
 | [Wrangler 命令行](https://k-mail-docs.kyx03.org/guide/cli) | 从本地发布，手动指定绑定 | [mail-worker/wrangler.toml](mail-worker/wrangler.toml) 或同目录的 `wrangler.local.toml` |
 | [GitHub Actions](https://k-mail-docs.kyx03.org/guide/actions) | 推送主站改动后自动测试、发布 | 在 Fork 中配置 Actions Secrets，首次手动运行[部署工作流](.github/workflows/deploy-cloudflare.yml) |
 
+**Fork 自动同步更新**：在 Fork 仓库的 Actions 页面启用[上游同步工作流](.github/workflows/sync-upstream.yml)，可每日定时或手动同步上游提交；同步到主站相关更新且已配置 Actions 部署凭据时，会自动触发[部署工作流](.github/workflows/deploy-cloudflare.yml)。若上游修改了 workflow 文件导致自动同步失败，在 GitHub 页面手动点击一次 **Sync fork** 即可恢复。
+
 **用 AI Agent 部署**：在本仓库打开 Agent，发给它[新站部署提示词](https://k-mail-docs.kyx03.org/prompts/deploy.md)的链接，或在[提示词页面](https://k-mail-docs.kyx03.org/guide/agent)复制全文。密钥直接填入对应平台的 Secrets。
 
 ### 收到第一封邮件

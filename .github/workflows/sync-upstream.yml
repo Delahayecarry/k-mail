@@ -1,0 +1,180 @@
+name: 🔄 Sync Upstream
+
+on:
+  schedule:
+    - cron: "23 2 * * *" # Daily at 02:23 UTC (10:23 UTC+8)
+  workflow_dispatch:
+    inputs:
+      trigger_deploy:
+        description: "检测到部署相关更新且已配置 Cloudflare 凭据时自动触发部署 / Trigger deploy workflow if updated and Cloudflare credentials exist"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: upstream-sync-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  sync_upstream:
+    name: 🔄 Sync Fork with Upstream
+    runs-on: ubuntu-latest
+    # Skip on the upstream repository itself (note: github.event.repository.fork is unavailable on schedule events)
+    if: github.repository != 'james-6-23/k-mail'
+
+    steps:
+      - name: 🔍 Sync branch from upstream
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          REPO_JSON=$(gh api "repos/${GITHUB_REPOSITORY}")
+          IS_FORK=$(jq -r '.fork // false' <<< "$REPO_JSON")
+          SYNC_BRANCH=$(jq -r '.default_branch // "main"' <<< "$REPO_JSON")
+
+          if [ "$IS_FORK" != "true" ]; then
+            echo "ℹ️ ${GITHUB_REPOSITORY} is not a GitHub fork; skipping upstream sync."
+            {
+              echo "## ℹ️ 已跳过上游同步 / Upstream Sync Skipped"
+              echo
+              echo "当前仓库不是 GitHub Fork（例如通过一键部署创建的独立克隆仓库），因此不执行 Fork 上游同步。"
+              echo
+              echo "This repository is not a GitHub fork (for example, a standalone clone created via one-click deploy), so upstream fork sync was skipped."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "deploy_needed=false" >> "$GITHUB_OUTPUT"
+            echo "branch=${SYNC_BRANCH}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BEFORE_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${SYNC_BRANCH}" --jq '.object.sha')
+
+          RESPONSE_FILE=$(mktemp)
+          trap 'rm -f "$RESPONSE_FILE"' EXIT
+
+          HTTP_CODE=$(curl -sS -o "$RESPONSE_FILE" -w "%{http_code}" \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/merge-upstream" \
+            -d "$(jq -nc --arg branch "$SYNC_BRANCH" '{branch: $branch}')")
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            ERR_MSG=$(jq -r '.message // empty' "$RESPONSE_FILE" 2>/dev/null || true)
+            if [ -z "$ERR_MSG" ]; then
+              ERR_MSG=$(cat "$RESPONSE_FILE")
+            fi
+
+            echo "::error::Upstream sync failed (HTTP ${HTTP_CODE}): ${ERR_MSG}"
+            {
+              echo "## ⚠️ 上游同步未完成 / Upstream Sync Failed"
+              echo
+              echo "- **HTTP Status**: \`${HTTP_CODE}\`"
+              echo "- **Message**: \`${ERR_MSG}\`"
+              echo
+              echo "### 常见原因与处理方式 / Common Causes & Resolution"
+              echo
+              echo "1. **上游修改了工作流文件（\`.github/workflows/*\`）**：GitHub 安全限制不允许默认 \`GITHUB_TOKEN\` 同步 workflow 变更，请先在 GitHub 仓库页面手动点击一次 **Sync fork**。"
+              echo "2. **Fork 分支存在冲突提交（HTTP 409）**：当前分支包含与上游冲突的本地修改，请在 GitHub 页面手动 **Sync fork** 或通过 Pull Request 解决冲突。"
+              echo "3. **Actions 权限不足（HTTP 403）**：请检查仓库 \`Settings → Actions → General → Workflow permissions\` 是否已允许写入权限。"
+              echo
+              echo "1. **Upstream modified workflow files (\`.github/workflows/*\`)**: GitHub does not allow \`GITHUB_TOKEN\` to sync workflow file changes. Click **Sync fork** manually on GitHub once to recover."
+              echo "2. **Merge conflict (HTTP 409)**: Your fork has conflicting local commits. Resolve them manually via **Sync fork** or a Pull Request."
+              echo "3. **Insufficient Actions permissions (HTTP 403)**: Verify \`Settings → Actions → General → Workflow permissions\` allows write access."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          MERGE_TYPE=$(jq -r '.merge_type // "unknown"' "$RESPONSE_FILE")
+          MESSAGE=$(jq -r '.message // ""' "$RESPONSE_FILE")
+          AFTER_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${SYNC_BRANCH}" --jq '.object.sha')
+
+          echo "branch=${SYNC_BRANCH}" >> "$GITHUB_OUTPUT"
+
+          if [ "$MERGE_TYPE" = "none" ] || [ "$BEFORE_SHA" = "$AFTER_SHA" ]; then
+            echo "✅ Branch '${SYNC_BRANCH}' is already up to date with upstream."
+            {
+              echo "## ✅ 已是最新版本 / Already Up to Date"
+              echo
+              echo "- **Branch**: \`${SYNC_BRANCH}\`"
+              echo "- **Commit**: \`${AFTER_SHA:0:7}\`"
+              echo "- **Detail**: ${MESSAGE}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "deploy_needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          DEPLOY_NEEDED="true"
+          COMPARE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE_SHA}...${AFTER_SHA}" 2>/dev/null || true)
+          if [ -n "$COMPARE_JSON" ] && jq -e '.files | type == "array"' <<< "$COMPARE_JSON" >/dev/null 2>&1; then
+            FILE_COUNT=$(jq -r '.files | length' <<< "$COMPARE_JSON")
+            # GitHub compare API caps returned files at 300; fall back to deploying if truncated
+            if [ "$FILE_COUNT" -lt 300 ]; then
+              if jq -e '
+                [.files[].filename] | any(
+                  startswith("mail-worker/") or
+                  startswith("mail-web/") or
+                  startswith("shared/") or
+                  . == "wrangler.toml" or
+                  . == "package.json" or
+                  . == "pnpm-lock.yaml" or
+                  . == "pnpm-workspace.yaml" or
+                  . == ".github/workflows/deploy-cloudflare.yml"
+                )
+              ' <<< "$COMPARE_JSON" >/dev/null 2>&1; then
+                DEPLOY_NEEDED="true"
+              else
+                DEPLOY_NEEDED="false"
+              fi
+            fi
+          fi
+
+          echo "✅ Synced '${SYNC_BRANCH}' (${BEFORE_SHA:0:7} -> ${AFTER_SHA:0:7}, merge_type=${MERGE_TYPE}, deploy_needed=${DEPLOY_NEEDED})."
+          {
+            echo "## ✅ 上游同步成功 / Upstream Sync Succeeded"
+            echo
+            echo "- **Branch**: \`${SYNC_BRANCH}\`"
+            echo "- **Merge type**: \`${MERGE_TYPE}\`"
+            echo "- **Commits**: \`${BEFORE_SHA:0:7}\` → \`${AFTER_SHA:0:7}\`"
+            echo "- **Deploy-relevant changes**: \`${DEPLOY_NEEDED}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+          echo "deploy_needed=${DEPLOY_NEEDED}" >> "$GITHUB_OUTPUT"
+
+      - name: 🚀 Trigger Cloudflare deploy workflow
+        if: >-
+          steps.sync.outputs.updated == 'true' &&
+          steps.sync.outputs.deploy_needed == 'true' &&
+          (github.event_name != 'workflow_dispatch' || inputs.trigger_deploy == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || vars.CLOUDFLARE_ACCOUNT_TOKEN || vars.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          SYNC_BRANCH: ${{ steps.sync.outputs.branch }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$CF_API_TOKEN" ] || [ -z "$CF_ACCOUNT_ID" ]; then
+            echo "ℹ️ Cloudflare credentials are not configured in GitHub Actions; skipping deploy-cloudflare.yml."
+            {
+              echo
+              echo "ℹ️ 未检测到 GitHub Actions 中的 Cloudflare 部署凭据，已跳过触发 \`deploy-cloudflare.yml\`（若你使用 Cloudflare 控制台直连 Git 仓库，Cloudflare 会自动检测到本次更新并构建）。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          gh workflow run deploy-cloudflare.yml --repo "${{ github.repository }}" --ref "${SYNC_BRANCH}"
+          echo "🚀 Dispatched deploy-cloudflare.yml on ref '${SYNC_BRANCH}'."
+          {
+            echo
+            echo "🚀 已自动触发 \`deploy-cloudflare.yml\`（分支：\`${SYNC_BRANCH}\`）。"
+          } >> "$GITHUB_STEP_SUMMARY"
