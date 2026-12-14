@@ -103,6 +103,31 @@ describe('login rate limit', () => {
 		expect(error.code).toBe(429);
 	});
 
+	it('跨邮箱共享 IP 总额度，成功登录只重置本邮箱，其他 IP 仍可用', async () => {
+		const c = fakeContext();
+		for (let i = 0; i < 60; i++) {
+			await securityRateLimit.loginCredentials(c, `member${i}@example.com`);
+		}
+		await securityRateLimit.loginSuccess(c, 'member59@example.com');
+		await expect(securityRateLimit.loginCredentials(c, 'new@example.com')).rejects.toMatchObject({ code: 429 });
+		const other = { env: c.env, req: { header: () => '198.51.100.8' } };
+		await expect(securityRateLimit.loginCredentials(other, 'new@example.com')).resolves.toBeUndefined();
+	});
+
+	it('注册与邀请码各自原子计数，不占用登录额度，窗口到期后恢复', async () => {
+		vi.useFakeTimers();
+		const c = fakeContext();
+		for (const kind of ['register', 'invite']) {
+			const results = await Promise.allSettled(Array.from({ length: 12 }, () => securityRateLimit[kind](c)));
+			expect(results.filter(row => row.status === 'fulfilled')).toHaveLength(10);
+			expect(results.filter(row => row.reason?.code === 429)).toHaveLength(2);
+		}
+		await expect(securityRateLimit.loginCredentials(c, 'new@example.com')).resolves.toBeUndefined();
+		vi.advanceTimersByTime(900_000);
+		await expect(securityRateLimit.register(c)).resolves.toBeUndefined();
+		await expect(securityRateLimit.invite(c)).resolves.toBeUndefined();
+	});
+
 	it('resets after a successful login', async () => {
 		const c = fakeContext();
 		for (let i = 0; i < 8; i++) {
@@ -132,7 +157,7 @@ describe('login rate limit', () => {
 		const c = fakeContext('203.0.113.7');
 		await securityRateLimit.loginCredentials(c, 'a@example.com');
 		const rows = c.env.db.raw.prepare('SELECT bucket FROM security_rate_limit').all();
-		expect(rows).toHaveLength(2);
+		expect(rows).toHaveLength(3);
 		for (const { bucket } of rows) {
 			expect(bucket).toMatch(/^[0-9a-f]{64}$/);
 		}

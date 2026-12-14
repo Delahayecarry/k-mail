@@ -1,6 +1,6 @@
 import BizError from '../error/biz-error';
 import constant from '../const/constant';
-import userContext, { getVerifiedSession } from './user-context';
+import { getVerifiedSession } from './user-context';
 import dayjs from 'dayjs';
 import userService from '../service/user-service';
 import permService from '../service/perm-service';
@@ -137,7 +137,7 @@ app.use('*', async (c, next) => {
 
 	const session = await getVerifiedSession(c.env, credential);
 	if (!session) throw new BizError(t('authExpired'), 401);
-	const { authInfo } = session;
+	const { user } = session;
 
 	const permIndex = requirePerms.findIndex(item => {
 		return path.startsWith(item);
@@ -145,7 +145,7 @@ app.use('*', async (c, next) => {
 
 	if (permIndex > -1) {
 
-		const permKeys = await permService.userPermKeys(c, authInfo.user.userId);
+		const permKeys = await permService.userPermKeys(c, user.userId);
 
 		const userPaths = permKeyToPaths(permKeys);
 
@@ -153,22 +153,18 @@ app.use('*', async (c, next) => {
 			return path.startsWith(item);
 		});
 
-		if (userPermIndex === -1 && authInfo.user.email !== c.env.admin) {
+		if (userPermIndex === -1 && user.email !== c.env.admin) {
 			throw new BizError(t('unauthorized'), 403);
 		}
 
 	}
 
-	const refreshTime = dayjs(authInfo.refreshTime).startOf('day');
-	const nowTime = dayjs().startOf('day')
-
-	if (!nowTime.isSame(refreshTime) && path !== '/logout' && path !== '/my/sessions/revoke') {
-		authInfo.refreshTime = dayjs().toISOString();
-		await userService.updateUserInfo(c, authInfo.user.userId);
-		await userContext.saveAuthInfo(c, authInfo.user.userId, authInfo);
+	// 跨日只更新用户活跃时间，绝不回写请求开始时的会话快照。
+	if (session.activeTime && !dayjs().isSame(session.activeTime, 'day') && path !== '/logout' && path !== '/my/sessions/revoke') {
+		await userService.updateUserInfo(c, user.userId);
 	}
 
-	c.set('user',authInfo.user)
+	c.set('user', user)
 	c.set('session', session);
 
 	return await next();

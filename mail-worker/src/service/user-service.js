@@ -20,6 +20,8 @@ import oauthService from "./oauth-service";
 import settingService from './setting-service';
 import starService from './star-service';
 import userContext from '../security/user-context';
+import { ensureRevocations } from '../security/session-revocation';
+import { disconnectSessions, disconnectUser } from '../websocket/notify';
 import securityRateLimit from './security-rate-limit-service';
 import { verifyPersonalIdentity } from './personal-identity-service';
 import passkeys from './user-passkey-service';
@@ -27,13 +29,21 @@ import passkeys from './user-passkey-service';
 // 用户列表也可单独授权给接入程序，查询时就排除密码摘要和盐。
 const { password, salt, ...userListFields } = getTableColumns(user);
 
+// 账号状态变更和 D1 会话清除已在同一事务中完成，旧 KV 仅作兼容清理。
+async function signOutUser(env, userId, sessionIds) {
+	await Promise.all([
+		sessionIds ? disconnectSessions(env, userId, sessionIds) : disconnectUser(env, userId),
+		env.kv.delete(KvConst.AUTH_INFO + userId).catch(() => console.warn('Unable to clear legacy sessions'))
+	]);
+}
+
 const userService = {
 
 	async loginUserInfo(c, userId) {
 
 		const userRow = await userService.selectById(c, userId);
 
-		if (!userRow) {
+		if (!userRow || userRow.status !== userConst.status.NORMAL) {
 			throw new BizError(t('authExpired'), 401);
 		}
 
@@ -113,22 +123,25 @@ const userService = {
 			});
 		}
 		const { salt, hash } = await cryptoUtils.hashPassword(password);
-		const updated = await orm(c).update(user).set({ password: hash, salt })
-			.where(and(eq(user.userId, target.userId), eq(user.password, target.password), approval)).run();
-		if (!updated.meta.changes) throw new BizError(t('identityRequired'), 409);
-
-		// 个人设置改密：会话列表只留当前 uuid，其它设备下线。管理员改别人密码不走这里。
-		if (userContext.getUserId(c) !== userId) {
-			return;
-		}
-
-		const sessionToken = userContext.getToken(c);
-		const authInfo = await c.env.kv.get(KvConst.AUTH_INFO + userId, { type: 'json' });
-		if (!authInfo) {
-			return;
-		}
-		authInfo.tokens = authInfo.tokens.filter(token => token === sessionToken);
-		await userContext.saveAuthInfo(c, userId, authInfo);
+		const keep = userContext.getUserId(c) === target.userId ? c.get('session')?.id : null;
+		const current = keep ? sql`EXISTS (SELECT 1 FROM web_session WHERE user_id = ${target.userId}
+			AND session_id = ${keep} AND expires_at > ${Date.now()})` : undefined;
+		const update = orm(c).update(user).set({ password: hash, salt })
+			.where(and(eq(user.userId, target.userId), eq(user.password, target.password), approval, current))
+			.returning({ userId: user.userId }).toSQL();
+		// 新摘要带随机盐。只有本次条件更新成功才递增版本并撤销设备，避免并发改密互相踢下线。
+		await ensureRevocations(c.env);
+		const { db } = c.env;
+		const [updated, , removed] = await db.batch([
+			db.prepare(update.sql).bind(...update.params),
+			db.prepare(`INSERT INTO session_account SELECT user_id, 1 FROM user WHERE user_id = ? AND password = ?
+				ON CONFLICT(user_id) DO UPDATE SET version = version + 1`).bind(target.userId, hash),
+			db.prepare(`DELETE FROM web_session WHERE user_id = ? AND session_id <> ?
+				AND EXISTS (SELECT 1 FROM user WHERE user_id = ? AND password = ?) RETURNING session_id`)
+				.bind(target.userId, keep || '', target.userId, hash)
+		]);
+		if (!updated.results.length) throw new BizError(t('identityRequired'), 409);
+		await signOutUser(c.env, target.userId, removed.results.map(row => row.session_id));
 	},
 
 	selectByEmail(c, email) {
@@ -178,18 +191,20 @@ const userService = {
 			await this.physicsDelete(c, { userIds: String(userId) });
 			return;
 		}
+		await ensureRevocations(c.env);
 		await orm(c).update(user).set({ isDel: isDel.DELETE }).where(eq(user.userId, userId)).run();
-		await c.env.kv.delete(KvConst.AUTH_INFO + userId);
+		await signOutUser(c.env, userId);
 	},
 
 	async physicsDelete(c, params) {
 		let { userIds } = params;
 		userIds = userIds.split(',').map(Number);
+		await ensureRevocations(c.env);
 		await starService.removeByUserIds(c, userIds);
 		await accountService.physicsDeleteByUserIds(c, userIds);
 		await oauthService.deleteByUserIds(c, userIds);
 		const deleted = await orm(c).delete(user).where(inArray(user.userId, userIds)).returning({ userId: user.userId });
-		await Promise.all(deleted.map(row => c.env.kv.delete(KvConst.AUTH_INFO + row.userId)));
+		await Promise.all(deleted.map(row => signOutUser(c.env, row.userId)));
 	},
 
 	async list(c, params) {
@@ -340,21 +355,21 @@ const userService = {
 
 		const { password, userId } = params;
 		await this.resetPassword(c, { password }, userId);
-		await c.env.kv.delete(KvConst.AUTH_INFO + userId);
 	},
 
 	async setStatus(c, params) {
 
 		const { status, userId } = params;
 
+		await ensureRevocations(c.env);
 		await orm(c)
 			.update(user)
 			.set({ status })
 			.where(eq(user.userId, userId))
 			.run();
 
-		if (status === userConst.status.BAN) {
-			await c.env.kv.delete(KvConst.AUTH_INFO + userId);
+		if (Number(status) === userConst.status.BAN) {
+			await signOutUser(c.env, Number(userId));
 		}
 	},
 
@@ -484,6 +499,7 @@ const userService = {
 
 	async restore(c, params) {
 		const { userId, type } = params
+		await ensureRevocations(c.env);
 		await orm(c)
 			.update(user)
 			.set({ isDel: isDel.NORMAL })

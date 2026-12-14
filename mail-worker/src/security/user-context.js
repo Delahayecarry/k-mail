@@ -1,10 +1,9 @@
 import JwtUtils from '../utils/jwt-utils';
 import constant from '../const/constant';
-import KvConst from '../const/kv-const';
-import { activeSessions, isRevoked } from './session-revocation';
+import { readSession } from './session-revocation';
 import { sessionId } from './session-id';
 
-// 可选登录态的入口同样检查会话是否仍在 KV 中，避免已退出或失效的 JWT 获得登录后配置。
+// 可选登录态、HTTP 和实时连接共用，JWT 只证明签发过，D1 决定现在是否有效。
 export async function getVerifiedSession(env, token) {
 	if (!token) {
 		return null;
@@ -16,17 +15,16 @@ export async function getVerifiedSession(env, token) {
 	}
 
 	const { userId, token: sessionToken } = result;
-	if (!userId || !sessionToken) {
+	if (!Number.isSafeInteger(userId) || userId <= 0 || typeof sessionToken !== 'string' || !sessionToken) {
 		return null;
 	}
 
-	const authInfo = await env.kv.get(KvConst.AUTH_INFO + userId, { type: 'json' });
-	if (authInfo?.user?.userId !== userId || !authInfo.tokens?.includes(sessionToken)
-		|| await isRevoked(env, userId, await sessionId(sessionToken))) {
-		return null;
-	}
-
-	return { user: authInfo.user, token: sessionToken, iat: result.iat, authInfo };
+	const id = await sessionId(sessionToken);
+	const row = await readSession(env, userId, id, result.exp === undefined);
+	if (!row) return null;
+	const { email, version, legacyHash, activeTime } = row;
+	const expiresAt = result.exp ? Math.min(row.expiresAt, result.exp * 1000) : row.expiresAt;
+	return { user: { userId, email }, id, version, legacyHash, activeTime, token: sessionToken, iat: result.iat, exp: result.exp, expiresAt };
 }
 
 export async function getSessionUser(env, token) {
@@ -40,24 +38,6 @@ const userContext = {
 
 	getUser(c) {
 		return c.get('user');
-	},
-
-	getToken(c) {
-		return c.get('session')?.token;
-	},
-
-	// 裁剪、注销、改密时一并丢弃失效会话的设备和 IP。
-	async saveAuthInfo(c, userId, authInfo) {
-		const active = await activeSessions(c.env, userId, authInfo.tokens);
-		const tokens = [...active.keys()];
-		const sessions = {};
-		for (const token of tokens) {
-			const details = authInfo.sessions?.[token];
-			if (details) sessions[token] = details;
-		}
-		return c.env.kv.put(KvConst.AUTH_INFO + userId, JSON.stringify({ ...authInfo, tokens, sessions }), {
-			expirationTtl: constant.TOKEN_EXPIRE
-		});
-	},
+	}
 };
 export default userContext;

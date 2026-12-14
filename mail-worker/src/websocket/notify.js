@@ -3,17 +3,28 @@ import constant from '../const/constant';
 // 全部邮件页共用的 Durable Object 名；个人收件箱用 userId。
 export const ALL_EMAIL_HUB = 'all-email';
 export const SESSION_HEADER = 'X-Mail-Session';
+export const EXPIRY_HEADER = 'X-Mail-Session-Expires';
 export const CLOSE_REVOKED = 4403;
-export const SESSION_PREFIX = `v${constant.AUTH_GEN}:`;
+export const SESSION_PREFIX = `d1-v${constant.AUTH_GEN}:`;
 export const sessionTag = (userId, id) => `${SESSION_PREFIX}${userId}:${id}`;
 
 // 两个通道独立清理。撤销已生效，即使某个 hub 不可用也不应导致登出失败。
 export async function disconnectSessions(env, userId, sessionIds) {
 	if (!env?.ws || !sessionIds.length) return;
 	const tags = sessionIds.map(id => sessionTag(userId, id));
+	await disconnect(env, userId, tags);
+}
+
+export async function disconnectUser(env, userId) {
+	if (env?.ws) await disconnect(env, userId, null);
+}
+
+async function disconnect(env, userId, tags) {
 	await Promise.all([String(userId), ALL_EMAIL_HUB].map(async name => {
 		try {
-			await env.ws.getByName(name).disconnectSessions(tags);
+			const hub = env.ws.getByName(name);
+			if (tags) await hub.disconnectSessions(tags);
+			else await hub.disconnectUser(userId);
 		} catch {
 			console.warn('Unable to disconnect signed-out WebSockets');
 		}

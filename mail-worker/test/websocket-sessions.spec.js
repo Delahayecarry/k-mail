@@ -19,7 +19,7 @@ beforeAll(async () => {
 			contents: `
 				import { MailHub } from '../src/websocket/hub';
 				import { handleWsUpgrade } from '../src/websocket/connect';
-				import { disconnectSessions, SESSION_HEADER, sessionTag } from '../src/websocket/notify';
+				import { disconnectSessions, disconnectUser, SESSION_HEADER, sessionTag } from '../src/websocket/notify';
 				import { sessionId } from '../src/security/session-id';
 				import jwtUtils from '../src/utils/jwt-utils';
 				import constant from '../src/const/constant';
@@ -66,6 +66,22 @@ beforeAll(async () => {
 						if (req.url.endsWith('/race')) {
 							return Response.json([await (await connect('racing')).closed, await (await connect('racing')).closed]);
 						}
+						if (req.url.endsWith('/account')) {
+							const inbox = await connect('local');
+							const all = await connect('remote', 'all-email');
+							await disconnectUser(env, 1);
+							return Response.json(await Promise.all([inbox.closed, all.closed]));
+						}
+						if (req.url.endsWith('/missed')) {
+							const hub = env.ws.getByName('all-email');
+							const old = await connect('missed', 'all-email');
+							const active = await connect('local', 'all-email');
+							const messages = Promise.all([old.message(), active.message()]);
+							await env.db.prepare('DELETE FROM web_session WHERE session_id = ?').bind(await sessionId('missed')).run();
+							await hub.notify({ type: 'test' });
+							active.socket.close();
+							return Response.json([await messages, await old.closed]);
+						}
 						if (req.url.endsWith('/generation')) {
 							const hub = env.ws.getByName('all-email');
 							const old = listen(await hub.fetch('https://mail-ws/old-tag', { headers: { Upgrade: 'websocket' } }));
@@ -105,9 +121,13 @@ beforeAll(async () => {
 		durableObjects: { ws: { className: 'TestHub', useSQLite: true } }
 	}));
 	await worker.ready;
+	const db = await worker.getD1Database('db');
+	await db.prepare(`CREATE TABLE user (user_id INTEGER PRIMARY KEY, email TEXT, active_time TEXT,
+		status INTEGER DEFAULT 0, is_del INTEGER DEFAULT 0)`).run();
+	await db.prepare('INSERT INTO user(user_id,email) VALUES (1,?)').bind(env.admin).run();
 	const kv = await worker.getKVNamespace('kv');
 	await kv.put(KvConst.AUTH_INFO + 1, JSON.stringify({
-		tokens: ['local', 'remote', 'racing'], user: { userId: 1, email: env.admin }
+		tokens: ['local', 'remote', 'racing', 'missed'], user: { userId: 1, email: env.admin }
 	}));
 }, 30_000);
 
@@ -124,6 +144,16 @@ it('只关闭同一账号目标会话的个人和全部邮件连接，未标记�
 it('握手中的撤销令连接立即关闭，带旧令牌重连也会被拒绝', async () => {
 	const response = await worker.dispatchFetch('https://mail.example.com/race');
 	expect(await response.json()).toEqual([4403, 4401]);
+});
+
+it('账号停用时关闭该账号的个人及全部邮件通道', async () => {
+	const response = await worker.dispatchFetch('https://mail.example.com/account');
+	expect(await response.json()).toEqual([4403, 4403]);
+});
+
+it('漏掉断开 RPC 的会话在推送前被关闭，其他会话照常收信', async () => {
+	const response = await worker.dispatchFetch('https://mail.example.com/missed');
+	expect(await response.json()).toEqual([[JSON.stringify({ type: 'session_revoked' }), JSON.stringify({ type: 'test' })], 4403]);
 });
 
 it('休眠中的旧版带标签连接在收到下一条通知之前断开，新连接能收到通知', async () => {

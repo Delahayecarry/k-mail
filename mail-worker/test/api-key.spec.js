@@ -6,6 +6,7 @@ import { dbInit } from '../src/init/init';
 import constant from '../src/const/constant';
 import kvConst from '../src/const/kv-const';
 import jwtUtils from '../src/utils/jwt-utils';
+import { sessionId } from '../src/security/session-id';
 import cryptoUtils from '../src/utils/crypto-utils';
 import legacySessions from '../src/service/legacy-session-service';
 import { authenticator, localD1, origin, seedLegacyPasskey } from './passkey-fixture';
@@ -265,7 +266,7 @@ it('批量退出只处理确认时选中的本人旧会话，包含未识别会�
 	expect(recorded.ip).toBe('192.0.2.42');
 	expect((await remove([recorded.sessionId, foreign.sessionId])).code).toBe(409);
 	expect((await read(member)).code).toBe(200);
-	const later = await session(1, env.admin);
+	const later = (await call('', '/login', 'POST', { email: env.admin, password })).data.token;
 	const result = await remove([recorded.sessionId, pending.sessionId]);
 	expect(result.code).toBe(200);
 	expect(result.data.map(row => row.sessionId)).toEqual([current.sessionId, (await read(later)).data[0].sessionId]);
@@ -304,6 +305,23 @@ it('管理员删除账号后清除该账号的会话和设备记录', async () =
 	expect((await call(owner, '/my/sessions')).code).toBe(200);
 });
 
+it('旧 KV 只迁移一次，撤销记录不会导入，软删除后即使恢复账号也不能恢复旧凭据', async () => {
+	const stale = structuredClone(sessions.get(kvConst.AUTH_INFO + 2));
+	const extra = await session(2, 'other@example.com');
+	const claims = await jwtUtils.verifyToken({ env }, extra);
+	const id = await sessionId(claims.token);
+	await call(owner, '/my/sessions');
+	db.prepare('INSERT INTO session_revocation VALUES (2,?,?)').run(id, Date.now());
+	expect((await call(extra, '/my/sessions')).code).toBe(401);
+	expect((await call(member, '/my/sessions')).data).toHaveLength(1);
+	expect((await call(member, '/my/delete', 'DELETE')).code).toBe(200);
+	sessions.set(kvConst.AUTH_INFO + 2, stale);
+	expect((await call(member, '/account/list')).code).toBe(401);
+	expect((await call(owner, '/user/restore', 'PUT', { userId: 2 })).code).toBe(200);
+	expect((await call(member, '/my/sessions')).code).toBe(401);
+	expect((await call(member, '/my/sessions/revoke', 'POST', {})).code).toBe(401);
+});
+
 const appearance = {
 	mode: 'system', visualStyle: 'liquidGlass', darkColorTheme: 'midnight', lightColorTheme: 'raycastLight',
 	accentColor: 'theme', glassIntensity: 'balanced', ambientGlow: false,
@@ -314,9 +332,9 @@ it('个人外观跨会话恢复，首次导入不覆盖已保存的值，账号�
 	const read = async auth => (await call(auth, '/my/loginUserInfo')).data.appearance;
 	const updated = { ...appearance, mode: 'dark', darkColorTheme: 'nordDark', ambientGlow: true };
 	const initial = '/my/appearance?initial=1';
+	const otherSession = await session(2, 'other@example.com');
 	expect(await read(member)).toBeNull();
 	expect((await call(member, initial, 'PUT', appearance)).data).toEqual(appearance);
-	const otherSession = await session(2, 'other@example.com');
 	expect(await read(otherSession)).toEqual(appearance);
 	expect((await call(otherSession, '/my/appearance', 'PUT', updated)).data).toEqual(updated);
 	expect((await call(member, initial, 'PUT', appearance)).data).toEqual(updated);
@@ -324,7 +342,7 @@ it('个人外观跨会话恢复，首次导入不覆盖已保存的值，账号�
 	expect((await call(owner, '/my/appearance', 'PUT', appearance)).data).toEqual(appearance);
 	expect(await read(member)).toEqual(updated);
 	db.exec('DELETE FROM user WHERE user_id = 2');
-	expect((await call(member, '/my/appearance', 'PUT', updated)).code).toBe(403);
+	expect((await call(member, '/my/appearance', 'PUT', updated)).code).toBe(401);
 	expect(db.prepare('SELECT user_id FROM user_appearance').all()).toEqual([{ user_id: 1 }]);
 	expect(await read(owner)).toEqual(appearance);
 });
@@ -366,11 +384,12 @@ it('仅签发时返回明文，按站长身份精确授权，独立于登录会�
 	expect(JSON.stringify(listed)).not.toContain(stored.token_hash);
 	const legacy = crypto.randomUUID();
 	sessions.set('public_key:', legacy);
-	sessions.delete(kvConst.AUTH_INFO + 1);
+	expect((await call(owner, '/logout', 'DELETE')).code).toBe(200);
 	expect((await call(owner, '/api-key/list')).code).toBe(401);
 	expect((await call(token, '/account/list')).code).toBe(200);
 	expect((await call(legacy, '/account/list')).code).toBe(401);
-	for (const credential of ['', legacy, member, await session(1, env.admin)]) {
+	const signedIn = await call('', '/login', 'POST', { email: env.admin, password });
+	for (const credential of ['', legacy, member, signedIn.data.token]) {
 		for (const path of ['/public/emailList', '/public/addUser']) {
 			expect((await call(credential, path, 'POST', {})).code).toBe(401);
 		}
@@ -484,8 +503,9 @@ it('到期、切换站长或账号停用后不再放行，恢复账号不会恢�
 	expect((await call(member, '/api-key/setPaused', 'PUT', { ...ref(key), paused: true })).code).toBe(409);
 	env.admin = 'owner@example.com';
 	db.exec('UPDATE user SET status=1 WHERE user_id=1');
-	expect((await call(owner, '/api-key/list')).code).toBe(403);
+	expect((await call(owner, '/api-key/list')).code).toBe(401);
 	db.exec('UPDATE user SET status=0 WHERE user_id=1');
+	expect((await call(owner, '/api-key/list')).code).toBe(401);
 	expect((await call(token, '/account/list')).code).toBe(401);
 });
 
@@ -535,7 +555,7 @@ it('签名绑定站长会话、来源、用途和具体授权内容，零计数�
 	await bindFirst();
 	const proof = await approval('create', createFields);
 	const request = { ...createFields, proof };
-	const second = await session(1, env.admin);
+	const second = (await call('', '/login', 'POST', { email: env.admin, password })).data.token;
 	expect((await call(second, '/api-key/create', 'POST', request)).code).toBe(403);
 	expect((await call(owner, '/api-key/create', 'POST', request, 'https://other.example.com')).code).toBe(403);
 	expect((await call(owner, '/api-key/rotate', 'POST', { keyId: crypto.randomUUID(), version: 1, proof })).code).toBe(403);

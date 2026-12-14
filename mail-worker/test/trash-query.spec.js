@@ -13,6 +13,7 @@ let db, c;
 function prepare(sql, params = []) {
 	return {
 		bind: (...values) => prepare(sql, values),
+		first: async () => db.prepare(sql).get(...params) ?? null,
 		all: async () => ({ results: db.prepare(sql).all(...params) }),
 		run: async () => ({ meta: db.prepare(sql).run(...params) })
 	};
@@ -23,7 +24,7 @@ beforeEach(async () => {
 	vi.setSystemTime(now);
 	db = new DatabaseSync(':memory:');
 	db.exec(`
-		CREATE TABLE user (user_id INTEGER PRIMARY KEY, is_del INTEGER DEFAULT 0, status INTEGER DEFAULT 0);
+		CREATE TABLE user (user_id INTEGER PRIMARY KEY, email TEXT, active_time TEXT, is_del INTEGER DEFAULT 0, status INTEGER DEFAULT 0);
 		CREATE TABLE account (account_id INTEGER PRIMARY KEY, user_id INTEGER, email TEXT, is_del INTEGER, expire_time TEXT);
 		CREATE TABLE email (
 			email_id INTEGER PRIMARY KEY, user_id INTEGER, account_id INTEGER, is_del INTEGER DEFAULT 0,
@@ -36,7 +37,7 @@ beforeEach(async () => {
 			att_id INTEGER PRIMARY KEY, email_id INTEGER, user_id INTEGER, account_id INTEGER,
 			key TEXT, filename TEXT, size INTEGER, mime_type TEXT, type INTEGER
 		);
-		INSERT INTO user (user_id) VALUES (1), (2);
+		INSERT INTO user (user_id,email) VALUES (1,'a@test.example'), (2,'b@test.example');
 		INSERT INTO account VALUES
 			(10, 1, 'a@test.example', 0, NULL),
 			(20, 1, 'b@test.example', 0, '2032-01-02 00:00:00'),

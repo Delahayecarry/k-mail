@@ -28,6 +28,10 @@ app.get('/my/sessions', async (c) => {
 	return c.json(result.ok(await loginService.listSessions(c)));
 });
 
+app.post('/my/sessions/refresh', async (c) => {
+	return c.json(result.ok(await loginService.refreshSession(c)));
+});
+
 app.post('/my/sessions/revoke', async (c) => {
 	const input = await c.req.json().catch(() => null);
 	return c.json(result.ok(await loginService.revokeSessions(c, input)));

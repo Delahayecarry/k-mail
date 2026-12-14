@@ -19,7 +19,9 @@ beforeEach(async () => {
 		.filter(column => !['trash_retention_days', 'login_domains'].includes(column.name))
 		.map(column => `"${column.name}" ${column.getSQLType()}`);
 	db.exec(`CREATE TABLE setting (${columns.join(', ')});
-		INSERT INTO setting (email_prefix_filter, resend_tokens, auto_clean_days) VALUES ('', '{}', 7)`);
+		INSERT INTO setting (email_prefix_filter, resend_tokens, auto_clean_days) VALUES ('', '{}', 7);
+		CREATE TABLE user (user_id INTEGER PRIMARY KEY, email TEXT, active_time TEXT, status INTEGER DEFAULT 0, is_del INTEGER DEFAULT 0);
+		INSERT INTO user(user_id,email) VALUES (1,'user@a.test')`);
 
 	const prepare = (sql, args = []) => ({
 		bind: (...values) => prepare(sql, values),
@@ -43,7 +45,7 @@ beforeEach(async () => {
 	};
 	const token = crypto.randomUUID();
 	const jwt = await jwtUtils.generateToken({ env }, { userId: 1, gen: constant.AUTH_GEN, token });
-	await env.kv.put(KvConst.AUTH_INFO + 1, JSON.stringify({ user: { userId: 1 }, tokens: [token] }));
+	await env.kv.put(KvConst.AUTH_INFO + 1, JSON.stringify({ user: { userId: 1, email: 'user@a.test' }, tokens: [token] }));
 	c = { env, req: { header: name => name === constant.TOKEN_HEADER ? jwt : undefined } };
 	vi.spyOn(verifyRecordService, 'selectListByIP').mockResolvedValue([]);
 });

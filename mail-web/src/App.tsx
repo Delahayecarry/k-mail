@@ -11,7 +11,9 @@ import { SiteNoticeHost, showSiteNotice } from '@/components/auth/SiteNotice'
 import { captureReauthorization, discardOAuthCallback } from '@/components/auth/oauth'
 import { MAIL_TOASTER_ID } from '@/lib/toast'
 import { LinkConfirmHost } from '@/components/LinkConfirm'
+import { needsRenewal } from '../../shared/session-renewal.mts'
 
+const oauthCallback = new URLSearchParams(window.location.search).has('code')
 captureReauthorization()
 
 const Workspace = lazy(() => import('@/components/Workspace').then(m => ({ default: m.Workspace })))
@@ -62,9 +64,18 @@ function AppShell() {
       setConfig(cfg)
       document.title = cfg.title || 'K-Mail'
 
-      const token = localStorage.getItem('token')
+      let token = localStorage.getItem('token')
       if (token) {
         try {
+          // 只在工作台挂载前续期，避免打断编辑、通行密钥签名或 OAuth 重新授权。
+          if (needsRenewal(token) && !oauthCallback) {
+            const renewed = await api.refreshSession()
+            if (id !== bootId.current || token !== localStorage.getItem('token')) return
+            if (renewed?.token) {
+              token = renewed.token
+              localStorage.setItem('token', token)
+            }
+          }
           const info = await api.getUserInfo()
           const current = () => id === bootId.current && token === localStorage.getItem('token')
           if (!current()) return

@@ -1,9 +1,12 @@
 import BizError from '../error/biz-error';
 import { t } from '../i18n/i18n';
 
-const LOGIN_WINDOW_SECONDS = 15 * 60;
+const WINDOW_SECONDS = 15 * 60;
+const LOGIN_IP_LIMIT = 60;
 const LOGIN_PAIR_LIMIT = 8;
 const LOGIN_ACCOUNT_LIMIT = 20;
+const REGISTER_IP_LIMIT = 10;
+const INVITE_IP_LIMIT = 10;
 
 // 每个 D1 实例只建一次表；失败后清掉缓存，下次请求重试。
 const ready = new WeakMap();
@@ -63,11 +66,21 @@ const securityRateLimit = {
 		await c.env.db.prepare('DELETE FROM security_rate_limit WHERE bucket = ?').bind(await this.key(scope, subject)).run();
 	},
 
-	// 密码登录前调用：同一 IP 对同一邮箱 15 分钟内最多 8 次，同一邮箱不分 IP 最多 20 次。
+	// 先检查 IP 总量，超额后不再为新邮箱创建计数桶。成功登录也不能重置跨账号额度。
 	async loginCredentials(c, email) {
 		const account = normalizeEmail(email);
-		await this.consume(c, 'login-pair', clientIp(c) + ':' + account, LOGIN_PAIR_LIMIT, LOGIN_WINDOW_SECONDS);
-		await this.consume(c, 'login-account', account, LOGIN_ACCOUNT_LIMIT, LOGIN_WINDOW_SECONDS);
+		const ip = clientIp(c);
+		await this.consume(c, 'login-ip', ip, LOGIN_IP_LIMIT, WINDOW_SECONDS);
+		await this.consume(c, 'login-pair', ip + ':' + account, LOGIN_PAIR_LIMIT, WINDOW_SECONDS);
+		await this.consume(c, 'login-account', account, LOGIN_ACCOUNT_LIMIT, WINDOW_SECONDS);
+	},
+
+	register(c) {
+		return this.consume(c, 'register-ip', clientIp(c), REGISTER_IP_LIMIT, WINDOW_SECONDS);
+	},
+
+	invite(c) {
+		return this.consume(c, 'invite-ip', clientIp(c), INVITE_IP_LIMIT, WINDOW_SECONDS);
 	},
 
 	async loginSuccess(c, email) {

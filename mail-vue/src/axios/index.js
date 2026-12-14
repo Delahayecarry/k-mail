@@ -4,7 +4,8 @@ import i18n from "@/i18n/index.js";
 import {useSettingStore} from "@/store/setting.js";
 
 let http = axios.create({
-    baseURL: import.meta.env.VITE_BASE_URL
+    baseURL: import.meta.env.VITE_BASE_URL,
+    validateStatus: status => (status >= 200 && status < 300) || status === 429
 });
 
 http.interceptors.request.use(config => {

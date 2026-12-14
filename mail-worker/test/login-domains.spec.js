@@ -32,7 +32,9 @@ beforeEach(async () => {
 		.filter(column => column.name !== 'login_domains')
 		.map(column => `"${column.name}" ${column.getSQLType()}`);
 	db.exec(`CREATE TABLE setting (${columns.join(', ')});
-		INSERT INTO setting (email_prefix_filter, resend_tokens, login_domain) VALUES ('', '{}', 0)`);
+		INSERT INTO setting (email_prefix_filter, resend_tokens, login_domain) VALUES ('', '{}', 0);
+		CREATE TABLE user (user_id INTEGER PRIMARY KEY, email TEXT, active_time TEXT, status INTEGER DEFAULT 0, is_del INTEGER DEFAULT 0);
+		INSERT INTO user (user_id, email) VALUES (1, 'user@a.test')`);
 	const prepare = (sql, args = []) => ({
 		bind: (...values) => prepare(sql, values),
 		run: async () => ({ success: true, meta: db.prepare(sql).run(...args) }),
@@ -46,7 +48,7 @@ beforeEach(async () => {
 	});
 	const kv = new Map();
 	env = {
-		domain: ['A.test', 'b.test'], db: { prepare }, jwt_secret: 'login-domains-test-only',
+		domain: ['A.test', 'b.test'], db: { prepare, batch: statements => Promise.all(statements.map(s => s.all())) }, jwt_secret: 'login-domains-test-only',
 		kv: {
 			get: async (key, options) => options?.type === 'json' ? JSON.parse(kv.get(key) ?? null) : kv.get(key),
 			put: async (key, value) => kv.set(key, value),
@@ -109,7 +111,7 @@ it('只给有效 JWT 且会话仍活跃的用户返回完整域名，隐藏开�
 	const jwt = await jwtUtils.generateToken(context(), claims);
 	const guest = { loginDomains: ['@b.test'], domainList: ['@b.test'] };
 	expect(await website(jwt)).toMatchObject(guest);
-	await env.kv.put(KvConst.AUTH_INFO + 1, JSON.stringify({ user: { userId: 1 }, tokens: ['active'] }));
+	await env.kv.put(KvConst.AUTH_INFO + 1, JSON.stringify({ user: { userId: 1, email: 'user@a.test' }, tokens: ['active'] }));
 	expect(await website(jwt)).toMatchObject({ loginDomains: ['@b.test'], domainList: allDomains });
 	expect(await website(await jwtUtils.generateToken(context(), claims, -60))).toMatchObject(guest);
 	expect(await website(await jwtUtils.generateToken(context(), { ...claims, token: 'revoked' }))).toMatchObject(guest);
@@ -117,7 +119,7 @@ it('只给有效 JWT 且会话仍活跃的用户返回完整域名，隐藏开�
 	await settingService.set(context(), { loginDomain: 1 });
 	expect(await website()).toMatchObject({ loginDomains: [], domainList: [] });
 	expect(await website(jwt)).toMatchObject({ loginDomains: [], domainList: allDomains });
-	await env.kv.delete(KvConst.AUTH_INFO + 1);
+	db.exec('UPDATE user SET status = 1');
 	expect(await website(jwt)).toMatchObject({ loginDomains: [], domainList: [] });
 	await settingService.set(context(), { loginDomain: 0 });
 	expect(await website()).toMatchObject(guest);
@@ -149,7 +151,7 @@ it('登录页不返回工作台字段和密钥，只在需要人机验证时提�
 	}
 	await env.kv.put(KvConst.SETTING, JSON.stringify({ ...conf, loginVerify: 2 }));
 	expect(await website()).toMatchObject({ siteKey: 'site-public' });
-	await env.kv.put(KvConst.AUTH_INFO + 1, JSON.stringify({ user: { userId: 1 }, tokens: ['active'] }));
+	await env.kv.put(KvConst.AUTH_INFO + 1, JSON.stringify({ user: { userId: 1, email: 'user@a.test' }, tokens: ['active'] }));
 	const jwt = await jwtUtils.generateToken(context(), { userId: 1, token: 'active', gen: constant.AUTH_GEN });
 	const loggedIn = await website(jwt);
 	expect(loggedIn).toMatchObject({ send: 0, addEmailVerify: 0, siteKey: 'site-public' });

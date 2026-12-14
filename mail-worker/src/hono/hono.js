@@ -14,6 +14,10 @@ app.use('*', cors({
 
 app.onError((err, c) => {
 	if (err instanceof BizError) {
+		if (err.code === 429 && err.retryAfter) {
+			c.header('Retry-After', String(err.retryAfter));
+			return c.json(result.fail(err.message, err.code), 429);
+		}
 		return c.json(result.fail(err.message, err.code));
 	}
 

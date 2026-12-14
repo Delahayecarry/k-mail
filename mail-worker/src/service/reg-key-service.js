@@ -89,18 +89,19 @@ const regKeyService = {
 		return regKeyList;
 	},
 
-	async consumeCount(c, code) {
+	async consumeCount(c, { regKeyId, roleId }) {
 		const rows = await orm(c).update(regKey)
 			.set({ count: sql`${regKey.count} - 1` })
-			.where(and(eq(regKey.code, code), gt(regKey.count, 0)))
+			.where(and(eq(regKey.regKeyId, regKeyId), eq(regKey.roleId, roleId), gt(regKey.count, 0),
+				sql`datetime(${regKey.expireTime}) > datetime('now')`))
 			.returning({ regKeyId: regKey.regKeyId });
 		return rows.length > 0;
 	},
 
-	async restoreCount(c, code) {
+	async restoreCount(c, regKeyId) {
 		await orm(c).update(regKey)
 			.set({ count: sql`${regKey.count} + 1` })
-			.where(eq(regKey.code, code))
+			.where(eq(regKey.regKeyId, regKeyId))
 			.run();
 	},
 

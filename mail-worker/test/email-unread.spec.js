@@ -733,6 +733,8 @@ describe('admin bulk cleanup', () => {
 	});
 
 	it('requires all-email:delete for both API calls and rejects duplicate query fields', async () => {
+		db.exec(`CREATE TABLE user (user_id INTEGER PRIMARY KEY, email TEXT, active_time TEXT, status INTEGER DEFAULT 0, is_del INTEGER DEFAULT 0);
+			INSERT INTO user(user_id,email) VALUES (1,'operator@test.com')`);
 		await import('../src/security/security');
 		await import('../src/api/all-email-api');
 		const { default: app } = await import('../src/hono/hono');

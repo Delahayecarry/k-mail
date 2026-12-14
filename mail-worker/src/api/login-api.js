@@ -8,7 +8,7 @@ app.post('/login', async (c) => {
 });
 
 app.post('/register', async (c) => {
-	const jwt = await loginService.register(c, await c.req.json());
+	const jwt = await loginService.register(c, await c.req.json().catch(() => null));
 	return c.json(result.ok(jwt));
 });
 

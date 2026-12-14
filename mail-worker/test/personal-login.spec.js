@@ -6,7 +6,11 @@ import kvConst from '../src/const/kv-const';
 import cryptoUtils from '../src/utils/crypto-utils';
 import jwtUtils from '../src/utils/jwt-utils';
 import { getSessionUser } from '../src/security/user-context';
+import { sessionId } from '../src/security/session-id';
+import { needsRenewal } from '../../shared/session-renewal.mts';
 import userService from '../src/service/user-service';
+import regKeyService from '../src/service/reg-key-service';
+import accountService from '../src/service/account-service';
 import { authenticator, localD1, origin } from './passkey-fixture';
 
 let db, env, session, device;
@@ -36,6 +40,10 @@ beforeEach(async () => {
 	await dbInit.intDB({ env });
 	await dbInit.v2_4DB({ env });
 	db.exec(`
+		ALTER TABLE account ADD COLUMN all_receive INTEGER DEFAULT 0;
+		ALTER TABLE account ADD COLUMN sort INTEGER DEFAULT 0;
+		ALTER TABLE account ADD COLUMN expire_time TEXT;
+		ALTER TABLE account ADD COLUMN is_temp INTEGER DEFAULT 0;
 		ALTER TABLE setting ADD COLUMN github_switch INTEGER DEFAULT 0;
 		ALTER TABLE setting ADD COLUMN google_switch INTEGER DEFAULT 1;
 		ALTER TABLE setting ADD COLUMN linuxdo_switch INTEGER DEFAULT 1;
@@ -49,6 +57,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	db.close();
@@ -75,10 +84,13 @@ async function presenceOnlyLogin() {
 	return { proof: device.assert(data, { flags: 1 }), userVerification: data.userVerification };
 }
 
-async function expectStoredSessions(count) {
-	const { tokens, sessions } = await env.kv.get(kvConst.AUTH_INFO + 1);
-	expect(tokens).toHaveLength(count);
-	expect(Object.keys(sessions).sort()).toEqual(tokens.sort());
+function expectStoredSessions(count) {
+	const sessions = db.prepare('SELECT session_id, details FROM web_session WHERE user_id = 1').all();
+	expect(sessions).toHaveLength(count);
+	for (const row of sessions) {
+		expect(row.session_id).toMatch(/^[a-f0-9]{64}$/);
+		expect(JSON.parse(row.details).loginAt).toBeTruthy();
+	}
 }
 
 it('登录请求格式错误时在查询账号和计数前拒绝', async () => {
@@ -104,7 +116,7 @@ it('未知、禁用、已删除账号与错误密码返回相同结果，并执�
 	db.exec('UPDATE user SET status = 0, is_del = 1');
 	expect(await call('/login', { email, password })).toEqual(rejected);
 	expect(derive.mock.calls.map(args => args[2])).toEqual([100000, 100000, 100000, 100000]);
-	await expectStoredSessions(1);
+	await expectStoredSessions(0);
 });
 
 it('旧摘要密码错误同样执行 PBKDF2，成功后升级摘要并清除限流', async () => {
@@ -114,10 +126,11 @@ it('旧摘要密码错误同样执行 PBKDF2，成功后升级摘要并清除限
 	expect(await call('/login', { email, password: 'wrong' }, undefined, 'POST', { 'Accept-Language': 'zh-CN' }))
 		.toEqual({ code: 501, message: '邮箱或密码错误' });
 	expect(derive).toHaveBeenCalledOnce();
-	expect(db.prepare('SELECT attempts FROM security_rate_limit').all()).toEqual([{ attempts: 1 }, { attempts: 1 }]);
+	expect(db.prepare('SELECT attempts FROM security_rate_limit ORDER BY attempts').all())
+		.toEqual([{ attempts: 1 }, { attempts: 1 }, { attempts: 2 }]);
 	expect((await call('/login', { email, password })).code).toBe(200);
 	expect(cryptoUtils.needsRehash(db.prepare('SELECT password FROM user').get().password)).toBe(false);
-	expect(db.prepare('SELECT attempts FROM security_rate_limit').all()).toEqual([]);
+	expect(db.prepare('SELECT attempts FROM security_rate_limit').all()).toEqual([{ attempts: 3 }]);
 });
 
 it('登录设备将当前会话置顶，其余按登录倒序展示设备和可信 IP，不返回会话凭据', async () => {
@@ -147,6 +160,125 @@ it('登录设备将当前会话置顶，其余按登录倒序展示设备和可�
 	expect((await call('/my/sessions', undefined, phone.data.token)).data[0]).toEqual({ ...data[2], current: true });
 });
 
+it('并发登录与跨日活跃更新不会丢失设备，凭据过期时 HTTP 和可选登录态都拒绝访问', async () => {
+	db.exec("UPDATE user SET active_time='2000-01-01 00:00:00'");
+	const login = () => call('/login', { email, password });
+	const [first, second, visit] = await Promise.all([login(), login(), call('/my/sessions', undefined, session)]);
+	expect(visit.code).toBe(200);
+	for (const token of [first.data.token, second.data.token, session]) {
+		expect((await call('/my/sessions', undefined, token)).data).toHaveLength(3);
+	}
+	const claims = await jwtUtils.verifyToken({ env }, first.data.token);
+	expect(claims.exp - claims.iat).toBe(30 * 86400);
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(claims.exp * 1000);
+	expect(await getSessionUser(env, first.data.token)).toBeNull();
+	expect((await call('/my/sessions', undefined, first.data.token)).code).toBe(401);
+});
+
+it('封禁时所有会话入口在权限和参数判断前返回 401，解封不恢复旧登录', async () => {
+	const close = vi.fn();
+	env.ws = { getByName: hub => ({ disconnectUser: id => close(hub, id) }) };
+	await userService.setStatus({ env }, { userId: 1, status: 1 });
+	expect(close.mock.calls).toEqual([['1', 1], ['all-email', 1]]);
+	for (const path of ['/account/list', '/my/loginUserInfo', '/my/sessions']) {
+		expect((await call(path, undefined, session)).code).toBe(401);
+	}
+	expect((await call('/my/sessions/revoke', {}, session)).code).toBe(401);
+	expect(await getSessionUser(env, session)).toBeNull();
+	await userService.setStatus({ env }, { userId: 1, status: 0 });
+	expect(await getSessionUser(env, session)).toBeNull();
+	const fresh = await call('/login', { email, password });
+	expect(await getSessionUser(env, fresh.data.token)).toEqual({ userId: 1, email });
+});
+
+it('临近过期只续期当前设备，旧 JWT 按期失效，退出后新旧凭据都不能续期', async () => {
+	const refresh = token => call('/my/sessions/refresh', {}, token);
+	const first = await jwtUtils.verifyToken({ env }, session);
+	expect(needsRenewal(session)).toBe(false);
+	expect((await refresh(session)).data).toBeNull();
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime((first.exp - 86400) * 1000);
+	expect(needsRenewal(session)).toBe(true);
+	const renewed = (await refresh(session)).data.token;
+	expect(needsRenewal(renewed)).toBe(false);
+	const next = await jwtUtils.verifyToken({ env }, renewed);
+	expect(next.exp - next.iat).toBe(30 * 86400);
+	expect((await call('/my/sessions', undefined, renewed)).data).toHaveLength(1);
+	vi.setSystemTime(first.exp * 1000);
+	expect((await refresh(session)).code).toBe(401);
+	expect((await call('/logout', undefined, renewed, 'DELETE')).code).toBe(200);
+	expect((await refresh(renewed)).code).toBe(401);
+});
+
+it('管理员重置密码撤销全部设备，已通过旧密码校验的并发登录不能补签新会话', async () => {
+	const update = userService.updateUserInfo.bind(userService);
+	const next = crypto.randomUUID();
+	vi.spyOn(userService, 'updateUserInfo').mockImplementationOnce(async (...args) => {
+		await userService.setPwd({ env, get: key => key === 'user' ? { userId: 2 } : undefined }, { userId: 1, password: next });
+		return update(...args);
+	});
+	expect((await call('/login', { email, password })).code).toBe(401);
+	expect(await getSessionUser(env, session)).toBeNull();
+	await expectStoredSessions(0);
+	expect((await call('/login', { email, password: next })).code).toBe(200);
+});
+
+it('邀请码错误统一提示，超过 IP 额度时返回 HTTP 429，拒绝前不再查邀请码', async () => {
+	await env.kv.put(kvConst.SETTING, JSON.stringify({ emailPrefixFilter: '', regKey: 0, registerVerify: 1 }));
+	db.exec(`INSERT INTO reg_key (code, count, role_id, expire_time) VALUES
+		('empty', 0, 1, '2099-01-01 00:00:00'), ('old', 1, 1, '2000-01-01 00:00:00')`);
+	const check = vi.spyOn(regKeyService, 'selectByCode');
+	const send = (code, ip = '192.0.2.3') => app.request(origin + '/register', {
+		method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip, 'X-Forwarded-For': crypto.randomUUID() },
+		body: JSON.stringify({ email: 'new@example.com', password: 'test-password', code })
+	}, env);
+	for (const code of ['empty', 'old', ...Array(8).fill('invalid')]) {
+		expect(await (await send(code)).json()).toEqual({ code: 501, message: 'Invite code is invalid or expired' });
+	}
+	const blocked = await send('invalid');
+	expect(blocked.status).toBe(429);
+	expect(Number(blocked.headers.get('Retry-After'))).toBeGreaterThan(0);
+	expect((await blocked.json()).code).toBe(429);
+	expect(check).toHaveBeenCalledTimes(10);
+	expect((await (await send('old', '192.0.2.4')).json()).code).toBe(501);
+	db.exec("INSERT INTO oauth(user_id,platform,oauth_user_id) VALUES(0,'github','unbound')");
+	const bind = await call('/oauth/bindUser', { email: 'new@example.com', code: 'old', oauthUserId: 'unbound' },
+		undefined, 'PUT', { 'CF-Connecting-IP': '192.0.2.3' });
+	expect(bind.code).toBe(429);
+	expect(check).toHaveBeenCalledTimes(11);
+});
+
+it('邀请码可选时保留默认角色注册，达到人机验证阈值后下次先验证', async () => {
+	await env.kv.put(kvConst.SETTING, JSON.stringify({ emailPrefixFilter: '', regKey: 2, registerVerify: 2, regVerifyCount: 1 }));
+	const register = name => call('/register', {
+		email: `${name}@example.com`, password: 'test-password', code: 'invalid'
+	}, undefined, 'POST', { 'CF-Connecting-IP': '192.0.2.45' });
+	expect(await register('optional')).toMatchObject({ code: 200, data: { regVerifyOpen: true } });
+	expect(db.prepare("SELECT type, reg_key_id FROM user WHERE email = 'optional@example.com'").get())
+		.toEqual({ type: 1, reg_key_id: 0 });
+	expect((await register('another')).code).toBe(400);
+});
+
+it('人机验证先于邀请码和邮箱查询，成功注册后最后一个名额不能重复使用', async () => {
+	await env.kv.put(kvConst.SETTING, JSON.stringify({ emailPrefixFilter: '', regKey: 0, registerVerify: 0 }));
+	db.exec(`INSERT INTO reg_key (code, count, role_id, expire_time) VALUES ('invite', 1, 1, '2099-01-01 00:00:00')`);
+	const check = vi.spyOn(regKeyService, 'selectByCode');
+	const lookup = vi.spyOn(accountService, 'selectByEmailIncludeDel');
+	const register = (name, token) => call('/register', {
+		email: `${name}@example.com`, password: 'test-password', code: 'invite', token
+	});
+	expect((await register('new')).code).toBe(400);
+	expect(check).not.toHaveBeenCalled();
+	expect(lookup).not.toHaveBeenCalled();
+	vi.stubGlobal('fetch', vi.fn(async () => Response.json({ success: true })));
+	const results = await Promise.all([register('new', 'verified'), register('another', 'verified')]);
+	expect(results.map(row => row.code).sort()).toEqual([200, 501]);
+	expect(results.find(row => row.code === 501).message).toBe('Invite code is invalid or expired');
+	expect(db.prepare('SELECT count FROM reg_key').get().count).toBe(0);
+	expect(db.prepare('SELECT COUNT(*) AS n FROM user WHERE reg_key_id = 1').get().n).toBe(1);
+});
+
 it('只能退出指定的其他会话，回写旧 KV 也不能恢复其 HTTP、实时连接和可选登录态', async () => {
 	const path = '/my/sessions/revoke';
 	const revoke = sessionIds => call(path, { sessionIds }, session);
@@ -164,7 +296,7 @@ it('只能退出指定的其他会话，回写旧 KV 也不能恢复其 HTTP、�
 	expect((await getSessionUser(env, target)).userId).toBe(1);
 
 	const key = kvConst.AUTH_INFO + 1;
-	const stale = await env.kv.get(key);
+	const stale = { user: { userId: 1, email }, tokens: [(await jwtUtils.verifyToken({ env }, target)).token] };
 	expect(await revoke([id])).toMatchObject({ code: 200, data: [current, other] });
 	await expectStoredSessions(2);
 	// 模拟另一个请求用撤销前的会话列表完成跨日续期。
@@ -183,21 +315,19 @@ it('达到会话上限时淘汰最早登录及其设备记录', async () => {
 	expect((await call('/my/sessions', undefined, session)).code).toBe(401);
 });
 
-it('退出时 KV 写入失败也不能继续使用旧凭证，跨日续期会移除残留记录', async () => {
+it('KV 不可用时仍能登出，跨日更新活跃时间不再写回会话列表', async () => {
 	const other = (await call('/login', { email, password })).data.token;
-	const key = kvConst.AUTH_INFO + 1;
 	const list = () => call('/my/sessions', undefined, session);
 	const before = (await list()).data;
-	const put = vi.spyOn(env.kv, 'put').mockRejectedValueOnce(new Error('KV unavailable'));
+	const put = vi.spyOn(env.kv, 'put').mockRejectedValue(new Error('KV unavailable'));
+	vi.spyOn(env.kv, 'get').mockRejectedValue(new Error('KV unavailable'));
 	expect((await call('/logout', undefined, other, 'DELETE')).code).toBe(200);
-	put.mockRestore();
-	const stale = await env.kv.get(key);
-	expect(stale.tokens).toHaveLength(2);
 	expect((await call('/my/sessions', undefined, other)).code).toBe(401);
 	expect(await getSessionUser(env, other)).toBeNull();
-	stale.refreshTime = '2000-01-01T00:00:00Z';
-	await env.kv.put(key, JSON.stringify(stale));
+	db.exec("UPDATE user SET active_time='2000-01-01 00:00:00'");
 	expect((await list()).data).toEqual([before[0]]);
+	expect(put).not.toHaveBeenCalled();
+	expect(db.prepare('SELECT active_time FROM user').get().active_time).not.toContain('2000-01-01');
 	await expectStoredSessions(1);
 });
 
@@ -212,10 +342,10 @@ it('匿名登录只按凭证归属建立会话，访问个人接口和退出均�
 	const { token } = login.data;
 	const payload = await jwtUtils.verifyToken({ env }, token);
 	expect(payload.userId).toBe(1);
-	const authInfo = await env.kv.get(kvConst.AUTH_INFO + 1);
-	expect(authInfo.tokens).toContain(payload.token);
-	expect(authInfo.user).not.toHaveProperty('password');
-	expect(authInfo.user).not.toHaveProperty('salt');
+	const stored = db.prepare('SELECT * FROM web_session WHERE session_id = ?').get(await sessionId(payload.token));
+	expect(stored.expires_at).toBe(payload.exp * 1000);
+	expect(JSON.stringify(stored)).not.toContain(payload.token);
+	expect(await env.kv.get(kvConst.AUTH_INFO + 1)).toBeNull();
 	expect((await call('/login/passkey', { proof })).code).toBe(403);
 	expect((await call('/my/passkey/list', undefined, token)).data.list[0].passkeyId).toBe(key.passkeyId);
 	expect((await call('/api-key/passkey/list', undefined, token)).code).toBe(403);
@@ -231,12 +361,12 @@ it('普通用户选择优先验证时仅确认在场即可登录，旧客户端�
 	expect(legacy.data.userVerification).toBe('required');
 	const denied = await call('/login/passkey', { proof: device.assert(legacy.data, { flags: 1 }) });
 	expect(denied.code).toBe(403);
-	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(1);
+	await expectStoredSessions(1);
 
 	const login = await call('/login/passkey', await presenceOnlyLogin());
 	expect(login.code).toBe(200);
 	expect((await call('/my/passkey/list', undefined, login.data.token)).code).toBe(200);
-	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(2);
+	await expectStoredSessions(2);
 });
 
 it('站长仅确认在场可直接登录，创建 API 密钥仍须完成用户验证', async () => {
@@ -255,7 +385,7 @@ it('站长仅确认在场可直接登录，创建 API 密钥仍须完成用户�
 	const keys = await call('/my/passkey/list', undefined, token);
 	expect(keys.data.list[0].lastLoginAt).toBeGreaterThan(0);
 	expect((await call('/login/passkey', input)).code).toBe(403);
-	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(2);
+	await expectStoredSessions(2);
 
 	const fields = { name: 'Archive', scopes: ['account:query'], days: 7 };
 	const { data } = await call('/api-key/passkey/options', { action: 'create', ...fields }, token);
@@ -324,7 +454,7 @@ it('第三方重新授权必须匹配登录用户已关联的提供商与主体�
 	expect(code).toBe(200);
 	expect((await call('/my/passkey/register', { name, proof: device.register(data) }, session)).code).toBe(200);
 	expect(db.prepare('SELECT username FROM oauth').all()).toEqual([{ username: 'before' }]);
-	expect((await env.kv.get(kvConst.AUTH_INFO + 1)).tokens).toHaveLength(1);
+	await expectStoredSessions(1);
 });
 
 it('关闭密码后，已关联的第三方账号仍可正常登录，禁用账号不能建立会话', async () => {
@@ -340,5 +470,5 @@ it('关闭密码后，已关联的第三方账号仍可正常登录，禁用账�
 	db.exec('UPDATE user SET status = 1');
 	expect((await signIn()).code).not.toBe(200);
 	expect((await call('/my/sessions', undefined, login.data.token)).code).toBe(401);
-	await expectStoredSessions(2);
+	await expectStoredSessions(0);
 });

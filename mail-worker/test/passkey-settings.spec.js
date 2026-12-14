@@ -21,7 +21,7 @@ beforeEach(async () => {
 		.map(col => `"${col.name}" ${col.getSQLType()}`);
 	db.exec(`CREATE TABLE setting (${columns.join(', ')});
 		INSERT INTO setting (resend_tokens, email_prefix_filter, register) VALUES ('{}', '', 0);
-		CREATE TABLE user (user_id INTEGER PRIMARY KEY, email TEXT, password TEXT, is_del INTEGER DEFAULT 0, status INTEGER DEFAULT 0);
+		CREATE TABLE user (user_id INTEGER PRIMARY KEY, email TEXT, password TEXT, active_time TEXT, is_del INTEGER DEFAULT 0, status INTEGER DEFAULT 0);
 		INSERT INTO user(user_id,email) VALUES (1,'owner@example.com');
 		CREATE TABLE oauth (user_id INTEGER, platform TEXT, oauth_user_id TEXT);`);
 	approver = null;

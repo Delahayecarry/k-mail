@@ -1,7 +1,8 @@
 import {useUserStore} from "@/store/user.js";
 import {useSettingStore} from "@/store/setting.js";
 import {useAccountStore} from "@/store/account.js";
-import {loginUserInfo} from "@/request/my.js";
+import {loginUserInfo, refreshSession} from "@/request/my.js";
+import {needsRenewal} from "../../../shared/session-renewal.mts";
 import {permsToRouter} from "@/perm/perm.js";
 import router from "@/router";
 import {websiteConfig} from "@/request/setting.js";
@@ -26,6 +27,12 @@ export async function init() {
     let setting = null;
 
     if (token) {
+        if (needsRenewal(token) && !new URLSearchParams(location.search).has('code')) {
+            const renewed = await refreshSession().catch(() => null);
+            if (renewed?.token && token === localStorage.getItem('token')) {
+                localStorage.setItem('token', renewed.token);
+            }
+        }
         const userPromise = loginUserInfo().catch(e => {
             console.error(e);
             return null;

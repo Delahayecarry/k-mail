@@ -29,17 +29,15 @@ async function ensure(c) {
 	await ready.get(db);
 }
 
-async function digest(token) {
+export async function legacyHash(token) {
 	const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
 	return btoa(String.fromCharCode(...new Uint8Array(hash)));
 }
 
 async function observe(c) {
 	const session = c.get('session');
-	if (!session || c.get('apiKeyScopes')) return;
-	const { token, iat, authInfo } = session;
-	if (authInfo.sessions?.[token]) return;
-	const { userId, email } = authInfo.user;
+	if (!session?.legacyHash || c.get('apiKeyScopes')) return;
+	const { iat, user: { userId, email } } = session;
 	const { device, os, browser } = reqUtils.getUserAgent(c);
 	const ip = reqUtils.sessionIp(c);
 	if (!device && !os && !browser && !ip) return;
@@ -54,23 +52,21 @@ async function observe(c) {
 			device = excluded.device, os = excluded.os, browser = excluded.browser,
 			ip = excluded.ip, observed_at = excluded.observed_at
 		WHERE excluded.observed_at >= legacy_session_device.observed_at`)
-		.bind(await digest(token), device, os, browser, ip, loginAt, now, userId, email).run();
+		.bind(session.legacyHash, device, os, browser, ip, loginAt, now, userId, email).run();
 }
 
-// 只查当前账号在 KV 仍有效、且缺少登录快照的会话。摘要只用来匹配，不能参与鉴权或返回前端。
-async function list(c, authInfo) {
-	const tokens = authInfo.tokens.filter(token => !authInfo.sessions?.[token]);
+// 只查当前账号仍有效且缺少登录快照的旧会话。
+async function list(c, userId, hashes) {
 	const visits = new Map();
-	if (!tokens.length) return visits;
+	if (!hashes.length) return visits;
 	await observe(c);
 	await ensure(c);
-	const tokenByHash = new Map(await Promise.all(tokens.map(async token => [await digest(token), token])));
 	const { results } = await c.env.db.prepare(`SELECT session_hash, device, os, browser, ip, login_at, observed_at
 		FROM legacy_session_device WHERE user_id = ? AND observed_at > ?
 		AND session_hash IN (SELECT value FROM json_each(?))`)
-		.bind(authInfo.user.userId, cutoff(), JSON.stringify([...tokenByHash.keys()])).all();
+		.bind(userId, cutoff(), JSON.stringify(hashes)).all();
 	for (const row of results) {
-		visits.set(tokenByHash.get(row.session_hash), {
+		visits.set(row.session_hash, {
 			device: row.device, os: row.os, browser: row.browser, ip: row.ip,
 			loginAt: row.login_at, observedAt: new Date(row.observed_at).toISOString()
 		});
@@ -78,15 +74,14 @@ async function list(c, authInfo) {
 	return visits;
 }
 
-async function remove(c, userId, tokens) {
-	if (!tokens.length) return;
+async function remove(c, userId, hashes) {
+	if (!hashes.length) return;
 	try {
 		await ensure(c);
-		const hashes = await Promise.all(tokens.map(digest));
 		await c.env.db.prepare(`DELETE FROM legacy_session_device WHERE user_id = ?
 			AND session_hash IN (SELECT value FROM json_each(?))`).bind(userId, JSON.stringify(hashes)).run();
 	} catch {
-		// KV 已撤销的会话不会再次列出，清理失败由到期任务兜底。
+		// 已撤销的会话不会再次列出，清理失败由到期任务兜底。
 		console.warn('Unable to remove legacy session details');
 	}
 }

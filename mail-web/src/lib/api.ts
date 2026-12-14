@@ -304,6 +304,10 @@ async function request<T>(
 
   if (!resp.ok) {
     if (resp.status === 401) expireSession(token, silent)
+    if (resp.status === 429) {
+      const error = await resp.json().catch(() => null)
+      throw new ApiError(error?.message || 'HTTP 429', 429)
+    }
     throw new ApiError(`HTTP ${resp.status}`, resp.status)
   }
 
@@ -336,6 +340,8 @@ export const api = {
     }),
 
   logout: () => request('/logout', { method: 'DELETE', silent: true }),
+
+  refreshSession: () => request<{ token: string } | null>('/my/sessions/refresh', { method: 'POST', timeout: 15000 }),
 
   listSessions: (signal: AbortSignal) => request<LoginSession[]>('/my/sessions', { signal, timeout: 15000 }),
 
