@@ -15,6 +15,8 @@ import { ensure } from './user-passkey-schema';
 import securityRateLimit from './security-rate-limit-service';
 import settingService from './setting-service';
 import { verifyPersonalIdentity } from './personal-identity-service';
+import { disconnectSessions } from '../websocket/notify';
+import KvConst from '../const/kv-const';
 
 const disabled = () => new BizError(t('personalPasskeyDisabled'), 403);
 const required = () => new BizError(t('passkeyRequired'), 428);
@@ -37,6 +39,14 @@ function target(input) {
 
 function intent(action, input) {
 	switch (action) {
+		case 'revokeUserPasskeys': {
+			const { userId, passkeyIds, signOut } = input;
+			if (!Number.isSafeInteger(userId) || userId < 1 || typeof signOut !== 'boolean' ||
+				!Array.isArray(passkeyIds) || !passkeyIds.length || passkeyIds.length > 20 ||
+				new Set(passkeyIds).size !== passkeyIds.length ||
+				passkeyIds.some(id => typeof id !== 'string' || !id || id.length > 64)) throw invalid();
+			return [action, userId, [...passkeyIds].sort(), signOut];
+		}
 		case 'add': return [action, deviceName(input)];
 		case 'migrate':
 		case 'enable':
@@ -114,6 +124,7 @@ async function credentials(c, userId, owner) {
 async function approvers(c, userId, origin, operation) {
 	const owner = await identity(c, userId);
 	const [action, id] = operation;
+	if (action === 'revokeUserPasskeys' && id === userId) throw invalid();
 	if (!owner && !['add', 'remove', 'password'].includes(action)) throw invalid();
 	const keys = await credentials(c, userId, owner);
 	let allowed = keys;
@@ -217,8 +228,8 @@ async function assertion(c, userId, operation, proof) {
 
 async function login(c, input) {
 	await allowLogin(c, 'verify');
-	const { userId, email } = await assertion(c, null, loginIntent(input), input?.proof);
-	return { userId, email };
+	const { userId, email, passkeyId } = await assertion(c, null, loginIntent(input), input?.proof);
+	return { userId, email, passkeyId };
 }
 
 async function verify(c, userId, action, input) {
@@ -363,7 +374,80 @@ async function verifyOwnerPasswordChange(c, userId, input) {
 	return verify(c, userId, 'password', input);
 }
 
+// 跨账号管理只允许站长本人使用网页登录。站长自己的凭证仍走个人设置的独立保护流程。
+async function adminActor(c, targetId) {
+	const actor = c.get('session');
+	if (!actor || !Number.isSafeInteger(targetId) || targetId <= 0 || actor.user.userId === targetId ||
+		!await identity(c, actor.user.userId)) throw new BizError(t('unauthorized'), 403);
+	return actor;
+}
+
+async function adminList(c, userId) {
+	await adminActor(c, userId);
+	const { db } = c.env;
+	const [account, keys] = await db.batch([
+		db.prepare(`SELECT u.email, u.is_del AS isDel, s.password_login AS passwordLogin
+			FROM user u CROSS JOIN setting s WHERE u.user_id = ? AND u.email COLLATE BINARY <> ? LIMIT 1`)
+			.bind(userId, c.env.admin),
+		db.prepare(`SELECT passkey_id AS passkeyId, name, origin, created_at AS createdAt,
+			last_used_at AS lastUsedAt, last_login_at AS lastLoginAt FROM user_passkey
+			WHERE user_id = ? ORDER BY last_used_at DESC, created_at DESC, passkey_id`).bind(userId)
+	]);
+	if (!account.results.length) throw new BizError(t('notExistUser'), 404);
+	return { ...account.results[0], list: keys.results };
+}
+
+async function adminRevoke(c, input) {
+	const actor = await adminActor(c, input?.userId);
+	const { origin } = relyingParty(c);
+	const { userId, passkeyIds, signOut } = input;
+	const approver = await verify(c, actor.user.userId, 'revokeUserPasskeys', input);
+	const { db } = c.env;
+	const ids = JSON.stringify(passkeyIds);
+	// 每条写入都在同一个 D1 事务中复查相同条件。目标集合有变化时既不撤销，也不踢掉会话。
+	const eligible = `EXISTS (SELECT 1 FROM user u JOIN user_passkey k ON k.user_id = u.user_id
+		JOIN web_session w ON w.user_id = u.user_id
+		WHERE u.user_id = ? AND u.email COLLATE BINARY = ? AND u.status = 0 AND u.is_del = 0
+		AND k.passkey_id = ? AND k.owner_email = u.email AND k.origin = ?
+		AND w.session_id = ? AND w.gen = ? AND w.expires_at > ?
+		AND NOT EXISTS (SELECT 1 FROM session_revocation r WHERE r.user_id = w.user_id AND r.session_id = w.session_id))
+		AND EXISTS (SELECT 1 FROM user WHERE user_id = ? AND email COLLATE BINARY <> ? AND is_del = 0)
+		AND (SELECT count(*) FROM user_passkey WHERE user_id = ? AND origin = ?
+			AND passkey_id IN (SELECT value FROM json_each(?))) = ?
+		AND (EXISTS (SELECT 1 FROM setting WHERE password_login = 0)
+			OR EXISTS (SELECT 1 FROM user_passkey WHERE user_id = ? AND origin = ?
+				AND passkey_id NOT IN (SELECT value FROM json_each(?))))`;
+	const guard = [actor.user.userId, c.env.admin, approver, origin, actor.id, constant.AUTH_GEN, Date.now(),
+		userId, c.env.admin, userId, origin, ids, passkeyIds.length, userId, origin, ids];
+	const statements = [];
+	if (signOut) {
+		statements.push(
+			db.prepare(`INSERT INTO session_account SELECT ?, 1 WHERE ${eligible}
+				ON CONFLICT(user_id) DO UPDATE SET version = version + 1`).bind(userId, ...guard),
+			db.prepare(`DELETE FROM user_passkey_challenge WHERE user_id = ? AND ${eligible}`).bind(userId, ...guard),
+			db.prepare(`DELETE FROM web_session WHERE user_id = ? AND ${eligible} RETURNING session_id`).bind(userId, ...guard)
+		);
+	}
+	statements.push(db.prepare(`DELETE FROM user_passkey WHERE user_id = ?
+		AND passkey_id IN (SELECT value FROM json_each(?)) AND ${eligible} RETURNING passkey_id`).bind(userId, ids, ...guard));
+	const results = await db.batch(statements);
+	if (results.at(-1).results.length !== passkeyIds.length) {
+		const state = await adminList(c, userId);
+		if (state.passwordLogin !== 0 && !state.list.some(key => key.origin === origin && !passkeyIds.includes(key.passkeyId))) {
+			throw new BizError(t('adminPasskeyLast'), 409);
+		}
+		throw changed();
+	}
+	if (signOut) {
+		await Promise.all([
+			disconnectSessions(c.env, userId, results.at(-2).results.map(row => row.session_id)),
+			c.env.kv.delete(KvConst.AUTH_INFO + userId).catch(() => console.warn('Unable to clear legacy sessions'))
+		]);
+	}
+	return adminList(c, userId);
+}
+
 export default {
 	ensure, list, options, verify, registerOptions, register, rename, remove, loginOptions, login,
-	enable, migrate, verifyOwnerPasswordChange,
+	enable, migrate, verifyOwnerPasswordChange, adminList, adminRevoke,
 };

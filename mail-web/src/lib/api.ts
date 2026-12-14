@@ -616,6 +616,7 @@ export type PasskeyUpgrade =
   | { action: 'migrate'; passkeyId: string }
   | { action: 'enable'; passkeyId: string }
 export type SecurityAction = PersonalAction | PasskeyUpgrade | { action: 'disablePassword' | 'deleteAccount' }
+export type RevokeUserPasskeys = { action: 'revokeUserPasskeys'; userId: number; passkeyIds: string[]; signOut: boolean }
 export type AuthenticationProof = { challenge: string; response: AuthenticationResponseJSON }
 type LoginVerification = 'preferred' | 'required'
 export type IdentityCheck =
@@ -632,7 +633,7 @@ export const personalPasskeys = {
     method: 'POST', body: { proof, userVerification }, timeout: 30000,
   }),
   list: (signal: AbortSignal) => request<PersonalPasskeys>('/my/passkey/list', { signal, timeout: 15000 }),
-  options: (action: SecurityAction) => request<PublicKeyCredentialRequestOptionsJSON>('/my/passkey/options', {
+  options: (action: SecurityAction | RevokeUserPasskeys) => request<PublicKeyCredentialRequestOptionsJSON>('/my/passkey/options', {
     method: 'POST', body: action, timeout: 15000,
   }),
   upgrade: ({ action, passkeyId }: PasskeyUpgrade, proof: AuthenticationProof, password?: string) =>

@@ -69,7 +69,7 @@ it('首次绑定需要重新验证身份，返回个人设备摘要和本人启�
 	expect(login.allowCredentials).toBeUndefined();
 	expect(login.userVerification).toBe('required');
 	expect(JSON.stringify(login)).not.toContain(emails[member]);
-	expect(await keys.login(guest, { userId: 1, proof: device.assert(login) })).toEqual({ userId: member, email: emails[member] });
+	expect(await keys.login(guest, { userId: 1, proof: device.assert(login) })).toEqual({ userId: member, email: emails[member], passkeyId });
 	expect((await keys.list(c, member)).list[0].lastUsedAt).toBeGreaterThan(0);
 });
 
@@ -101,14 +101,14 @@ it('普通登录允许仅确认在场，凭证绑定、管理和强验证挑战�
 });
 
 it('站长旧凭证可按普通账号的策略登录，必须提供正确的用户标识且不自动取得敏感操作授权', async () => {
-	const { device } = seedLegacyPasskey(db, 'login');
+	const { device, passkeyId } = seedLegacyPasskey(db, 'login');
 	const proof = async () => device.assert(await keys.loginOptions(guest, preferred), { flags: 1 });
 	for (const handle of [undefined, 'wrong']) {
 		const invalid = await proof();
 		invalid.response.response.userHandle = handle;
 		await expect(keys.login(guest, { ...preferred, proof: invalid })).rejects.toMatchObject({ code: 403 });
 	}
-	expect(await keys.login(guest, { ...preferred, proof: await proof() })).toEqual({ userId: 1, email: emails[1] });
+	expect(await keys.login(guest, { ...preferred, proof: await proof() })).toEqual({ userId: 1, email: emails[1], passkeyId });
 	expect(db.prepare('SELECT COUNT(*) AS n FROM user_passkey_challenge').get().n).toBe(0);
 	expect((await keys.list(context(1), 1)).list).toMatchObject([{ scope: 'login', lastLoginAt: expect.any(Number) }]);
 	await expect(keys.options(context(1), 1, { action: 'password' })).rejects.toMatchObject({ code: 428 });

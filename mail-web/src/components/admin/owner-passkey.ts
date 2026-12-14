@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { WebAuthnAbortService, type PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser'
 import { toast } from 'sonner'
-import { ApiError, http, personalPasskeys } from '@/lib/api'
+import { ApiError, http, personalPasskeys, type RevokeUserPasskeys } from '@/lib/api'
 import type { Lang } from '@/lib/i18n'
 import { authenticatePasskey, passkeyAvailability } from '@/components/auth/passkeys'
 import type { ApiKey, KeyFields } from './api-keys/model'
@@ -10,7 +10,7 @@ export type IssueIntent =
   | ({ action: 'create'; days: number } & KeyFields)
   | ({ action: 'rotate' } & Pick<ApiKey, 'keyId' | 'version'>)
 
-type OwnerIntent = IssueIntent | { action: 'disablePassword' } | { action: 'deleteAccount' }
+type OwnerIntent = IssueIntent | RevokeUserPasskeys | { action: 'disablePassword' } | { action: 'deleteAccount' }
 
 export function openAccountSecurity() {
   window.location.hash = '#/account?tab=profile'

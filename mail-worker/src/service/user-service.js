@@ -208,69 +208,71 @@ const userService = {
 	},
 
 	async list(c, params) {
-
-		let { num, size, email, timeSort, status } = params;
-
-		size = Number(size);
-		num = Number(num);
-		timeSort = Number(timeSort);
-		params.isDel = Number(params.isDel);
-
-		if (isNaN(size)) {
-			size = 50;
+		const requestedSize = Number(params.size ?? 50);
+		const size = Math.min(50, requestedSize);
+		const page = Number(params.num ?? 1);
+		const offset = (page - 1) * size;
+		const status = Number(params.isDel) === 1 ? -2 : Number(params.status ?? -1);
+		const roleId = Number(params.roleId ?? -1);
+		const keyword = params.keyword?.trim() || '';
+		const web = Boolean(c.get('session')) && !c.get('apiKeyScopes');
+		if (!Number.isSafeInteger(requestedSize) || size < 1 || !Number.isSafeInteger(page) || page < 1 ||
+			!Number.isSafeInteger(offset) || ![-2, -1, 0, 1].includes(status) || keyword.length > 320 ||
+			!Number.isSafeInteger(roleId) || roleId < -1 ||
+			(params.passkey !== undefined && !['bound', 'unbound'].includes(params.passkey))) {
+			throw new BizError(t('invalidUserFilter'), 400);
 		}
-
-		if (isNaN(num)) {
-			num = 1;
-		}
-
-		if (size > 50) {
-			size = 50;
-		}
-
-		num = (num - 1) * size;
+		if (!web && params.passkey) throw new BizError(t('unauthorized'), 403);
+		if (web) await passkeys.ensure(c);
 
 		const conditions = [];
-
-		if (status > -1) {
-			conditions.push(eq(user.status, status));
-			conditions.push(eq(user.isDel, isDel.NORMAL));
+		const admin = c.env.admin || '';
+		// 站长的实际身份由部署邮箱决定，即使表中仍是默认角色也只归入「超级管理员」。
+		if (roleId === 0) conditions.push(sql`${user.email} COLLATE BINARY = ${admin}`);
+		if (roleId > 0) conditions.push(eq(user.type, roleId), sql`${user.email} COLLATE BINARY <> ${admin}`);
+		if (params.email) conditions.push(sql`instr(lower(${user.email}), lower(${params.email})) = 1`);
+		if (keyword) {
+			const matchId = /^#\d+$/.test(keyword) && Number.isSafeInteger(Number(keyword.slice(1)));
+			conditions.push(matchId ? eq(user.userId, Number(keyword.slice(1))) :
+				sql`instr(lower(${user.email}), lower(${keyword})) > 0`);
 		}
+		const hasKey = sql`EXISTS (SELECT 1 FROM user_passkey p WHERE p.user_id = user.user_id)`;
+		if (params.passkey) conditions.push(params.passkey === 'bound' ? hasKey : sql`NOT ${hasKey}`);
 
+		// 状态栏的四个数字共用其余筛选条件，不受当前页或选中状态影响。
+		const counts = await orm(c).select({
+			all: count(),
+			active: sql`count(*) FILTER (WHERE is_del = 0 AND status = 0)`,
+			banned: sql`count(*) FILTER (WHERE is_del = 0 AND status = 1)`,
+			deleted: sql`count(*) FILTER (WHERE is_del = 1)`
+		}).from(user).where(and(...conditions)).get();
+		const total = status === -2 ? counts.deleted : status === 0 ? counts.active : status === 1 ? counts.banned : counts.all;
+		const summary = web ? { total, counts } : { total };
+		if (offset >= total) return { list: [], ...summary };
+		if (status === -2) conditions.push(eq(user.isDel, isDel.DELETE));
+		if (status >= 0) conditions.push(eq(user.status, status), eq(user.isDel, isDel.NORMAL));
 
-		if (email) {
-			conditions.push(sql`${user.email} COLLATE NOCASE LIKE ${email + '%'}`);
-		}
-
-
-		if (params.isDel) {
-			conditions.push(eq(user.isDel, params.isDel));
-		}
-
-
+		// 多个 OAuth 绑定只展示最近的一个，不能重复占用分页名额。
 		const query = orm(c).select({
 			...userListFields,
+			...(web ? { passkeyCount: sql`(SELECT count(*) FROM user_passkey p WHERE p.user_id = user.user_id)` } : {}),
 			username: oauth.username,
 			trustLevel: oauth.trustLevel,
 			avatar: oauth.avatar,
 			name: oauth.name,
 			platform: oauth.platform
-		}).from(user).leftJoin(oauth, eq(oauth.userId, user.userId))
+		}).from(user).leftJoin(oauth, eq(oauth.oauthId, sql`(SELECT max(o.oauth_id) FROM oauth o WHERE o.user_id = user.user_id)`))
 			.where(and(...conditions));
 
-
-		if (timeSort) {
+		if (params.sort === 'activity') {
+			query.orderBy(desc(user.activeTime), desc(user.userId));
+		} else if (Number(params.timeSort)) {
 			query.orderBy(asc(user.userId));
 		} else {
 			query.orderBy(desc(user.userId));
 		}
 
-		const list = await query.limit(size).offset(num);
-
-		const { total } = await orm(c)
-			.select({ total: count() })
-			.from(user)
-			.where(and(...conditions)).get();
+		const list = await query.limit(size).offset(offset);
 		const userIds = list.map(user => user.userId);
 
 		const types = [...new Set(list.map(user => user.type))];
@@ -326,7 +328,7 @@ const userService = {
 			user.sendAction = sendAction;
 		}
 
-		return { list, total };
+		return { list, ...summary };
 	},
 
 	async updateUserInfo(c, userId, recordCreateIp = false) {
@@ -374,21 +376,22 @@ const userService = {
 	},
 
 	async setType(c, params) {
-
-		const { type, userId } = params;
-
-		const roleRow = await roleService.selectById(c, type);
-
-		if (!roleRow) {
-			throw new BizError(t('roleNotExist'));
+		const { type, userId, userIds } = params ?? {};
+		const ids = userIds === undefined ? [Number(userId)] : userIds;
+		if (!Number.isSafeInteger(type) || type < 1 || (userIds !== undefined && userId !== undefined) ||
+			!Array.isArray(ids) || !ids.length || ids.length > 50 || new Set(ids).size !== ids.length ||
+			ids.some(id => !Number.isSafeInteger(id) || id < 1)) {
+			throw new BizError(t('invalidUserSelection'), 400);
 		}
-
-		await orm(c)
-			.update(user)
-			.set({ type })
-			.where(eq(user.userId, userId))
-			.run();
-
+		// 同时校验整批用户和身份；页面打开后账号被删除或身份已移除时，不部分修改。
+		const selected = JSON.stringify(ids);
+		const result = await c.env.db.prepare(`UPDATE user SET type = ?
+			WHERE user_id IN (SELECT value FROM json_each(?))
+			AND EXISTS (SELECT 1 FROM role WHERE role_id = ?)
+			AND (SELECT count(*) FROM user WHERE user_id IN (SELECT value FROM json_each(?))
+				AND is_del = 0 AND email COLLATE BINARY <> ?) = ?`)
+			.bind(type, selected, type, selected, c.env.admin || '', ids.length).run();
+		if (result.meta.changes !== ids.length) throw new BizError(t('invalidUserSelection'), 409);
 	},
 
 	async incrUserSendCount(c, quantity, userId) {

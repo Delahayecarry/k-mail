@@ -12,8 +12,8 @@ app.post('/login/passkey/options', async c => {
 
 app.post('/login/passkey', async c => {
 	const body = await c.req.json().catch(() => null);
-	const { userId, email } = await passkeys.login(c, body);
-	const token = await loginService.loginVerifiedUser(c, userId, email);
+	const { userId, email, passkeyId } = await passkeys.login(c, body);
+	const token = await loginService.loginVerifiedUser(c, userId, email, passkeyId);
 	return c.json(result.ok({ token }));
 });
 

@@ -114,15 +114,18 @@ export async function sessionVersion(env, user) {
 }
 
 // 签发、检查凭证是否仍有效、淘汰最旧设备不可交错；不再回写整个用户的令牌列表。
-export async function insertSession(env, user, version, id, expiresAt, details) {
+export async function insertSession(env, user, version, id, expiresAt, details, passkeyId) {
 	if (!version) return null;
 	const { db } = env;
+	// 签名验证与会话写入之间也可能发生凭证撤销。密码和 OAuth 登录不依赖凭证表。
+	const keyCheck = passkeyId ? `AND EXISTS (SELECT 1 FROM user_passkey WHERE user_id = u.user_id AND passkey_id = ?)` : '';
 	const [added, removed] = await db.batch([
 		db.prepare(`INSERT INTO web_session (user_id, session_id, gen, expires_at, details)
 			SELECT u.user_id, ?, ?, ?, ? FROM user u JOIN session_account a ON a.user_id = u.user_id
 			WHERE u.user_id = ? AND u.email COLLATE BINARY = ? AND u.status = 0 AND u.is_del = 0
-			AND a.version = ? AND u.password = ? RETURNING session_id`)
-			.bind(id, constant.AUTH_GEN, expiresAt, JSON.stringify(details), user.userId, user.email, version, user.password),
+			AND a.version = ? AND u.password = ? ${keyCheck} RETURNING session_id`)
+			.bind(id, constant.AUTH_GEN, expiresAt, JSON.stringify(details), user.userId, user.email, version, user.password,
+				...(passkeyId ? [passkeyId] : [])),
 		db.prepare(`DELETE FROM web_session WHERE user_id = ? AND rowid NOT IN (
 			SELECT rowid FROM web_session WHERE user_id = ? AND gen = ? AND expires_at > ?
 			ORDER BY rowid DESC LIMIT ?) RETURNING session_id`)

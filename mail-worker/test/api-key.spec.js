@@ -516,9 +516,112 @@ it('用户列表不返回密码材料，用户管理授权不能禁用或删除�
 	for (const row of users.data.list) {
 		expect(row).not.toHaveProperty('password');
 		expect(row).not.toHaveProperty('salt');
+		expect(row).not.toHaveProperty('passkeyCount');
 	}
+	expect((await call(token, '/user/list?passkey=bound')).code).toBe(403);
+	expect((await call(token, '/user/passkeys?userId=2')).code).toBe(403);
+	expect((await call(token, '/user/passkeys/revoke', 'POST', {})).code).toBe(403);
 	expect((await call(token, '/user/setStatus', 'PUT', { userId: 1, status: 1 })).code).toBe(403);
 	expect((await call(token, '/user/delete?userIds=2,1', 'DELETE')).code).toBe(403);
+});
+
+it('用户身份、邮箱片段、状态和 Passkey 筛选在分页前组合，站长与同一默认身份分开统计', async () => {
+	db.exec(`INSERT INTO user(email,password,salt,type,status,is_del,active_time) VALUES
+		('sales@example.com','x','y',2,0,0,'2026-12-03'),
+		('support@example.com','x','y',2,1,0,'2026-12-02'),
+		('deleted@example.com','x','y',2,1,1,'2026-12-01');
+		INSERT INTO oauth(user_id,platform,oauth_user_id) VALUES (3,'google','10'),(3,'github','11')`);
+	const read = async params => (await call(owner, `/user/list?${params}`)).data;
+	expect((await read('roleId=0')).list.map(row => row.userId)).toEqual([1]);
+	expect((await read('roleId=1')).list.map(row => row.userId)).toEqual([2]);
+	seedLegacyPasskey(db, 'login', { userId: 3 });
+	seedLegacyPasskey(db, 'login', { userId: 3 });
+	seedLegacyPasskey(db, 'login', { userId: 4 });
+	const data = await read('roleId=2&keyword=AMPLE&passkey=bound&size=1&num=2');
+	expect(data).toMatchObject({ total: 2, counts: { all: 2, active: 1, banned: 1, deleted: 0 } });
+	expect(data.list).toMatchObject([{ userId: 3, passkeyCount: 2, platform: 'github' }]);
+	expect((await read('roleId=2&sort=activity')).list.map(row => row.userId)).toEqual([3, 4, 5]);
+	expect((await read('roleId=2&status=1')).list.map(row => row.userId)).toEqual([4]);
+	expect((await read('roleId=2&passkey=unbound&isDel=1')).list.map(row => row.userId)).toEqual([5]);
+	expect((await read('keyword=%233')).list.map(row => row.userId)).toEqual([3]);
+	expect((await read('keyword=%25')).total).toBe(0);
+	expect((await read('roleId=2&num=4&size=1')).list).toEqual([]);
+	for (const input of ['roleId=oops', 'passkey=unknown', 'size=-1', 'num=0']) {
+		expect((await call(owner, '/user/list?' + input)).code).toBe(400);
+	}
+});
+
+it('跨用户凭证管理仅站长可用，授权绑定目标用户、精确凭证及是否下线，不能重放', async () => {
+	await bindFirst();
+	const a = seedLegacyPasskey(db, 'login', { userId: 2, name: 'Laptop' });
+	const b = seedLegacyPasskey(db, 'login', { userId: 2, name: 'Mobile' });
+	const path = '/user/passkeys?userId=2';
+	const revoke = (input, auth = owner) => call(auth, '/user/passkeys/revoke', 'POST', input);
+	const intent = { userId: 2, passkeyIds: [a.passkeyId], signOut: false };
+	expect((await call('', path)).code).toBe(401);
+	expect((await call(member, path)).code).toBe(403);
+	expect((await call(owner, '/user/passkeys?userId=1')).code).toBe(403);
+	db.exec(`INSERT INTO role_perm (role_id,perm_id) SELECT 1,perm_id FROM perm WHERE perm_key='user:query';
+		INSERT INTO user(email,password,salt) VALUES ('third@example.com','x','y')`);
+	expect((await call(member, '/user/list')).code).toBe(200);
+	expect((await call(member, '/user/passkeys?userId=3')).code).toBe(403);
+	expect((await revoke({ ...intent, userId: 3 }, member)).code).toBe(403);
+	const data = (await call(owner, path)).data;
+	expect(data.list).toHaveLength(2);
+	expect(data.list.map(k => k.name).sort()).toEqual(['Laptop', 'Mobile']);
+	for (const item of data.list) {
+		expect(Object.keys(item).sort()).toEqual(['createdAt', 'lastLoginAt', 'lastUsedAt', 'name', 'origin', 'passkeyId']);
+	}
+	expect((await revoke(intent)).code).toBe(403);
+	expect((await revoke(intent, member)).code).toBe(403);
+	const noUserVerification = await approval('revokeUserPasskeys', intent, primary, { flags: 1 });
+	expect((await revoke({ ...intent, proof: noUserVerification })).code).toBe(403);
+	const proof = await approval('revokeUserPasskeys', intent);
+	for (const changed of [{ signOut: true }, { userId: 1 }, { passkeyIds: [b.passkeyId] }]) {
+		expect((await revoke({ ...intent, proof, ...changed })).code).toBe(403);
+	}
+	expect((await revoke({ ...intent, proof })).data.list).toMatchObject([{ passkeyId: b.passkeyId }]);
+	expect((await revoke({ ...intent, proof })).code).toBe(403);
+	expect((await call(member, '/my/sessions')).code).toBe(200);
+	const options = await call('', '/login/passkey/options', 'POST', {});
+	expect((await call('', '/login/passkey', 'POST', { proof: a.device.assert(options.data) })).code).toBe(403);
+});
+
+it('批量设置身份沿用权限检查，用户不存在、站长、已删除或重复选择时不部分写入', async () => {
+	db.exec(`INSERT INTO role(role_id,name) VALUES (2,'Group');
+		INSERT INTO user(email, password, salt, is_del) VALUES ('new@example.com','x','y',0), ('deleted@example.com','x','y',1)`);
+	const change = (userIds, auth = owner, type = 2) => call(auth, '/user/setType', 'PUT', { userIds, type });
+	const roles = () => db.prepare('SELECT type FROM user ORDER BY user_id').all().map(row => row.type);
+	expect((await change([2, 3], member)).code).toBe(403);
+	for (const ids of [[2, 1], [2, 4], [2, 88], [2, 2], []]) {
+		expect((await change(ids)).code).not.toBe(200);
+	}
+	expect((await change([2, 3], owner, 99)).code).toBe(409);
+	expect(roles()).toEqual([1, 1, 1, 1]);
+	expect((await change([2, 3])).code).toBe(200);
+	expect(roles()).toEqual([1, 2, 2, 1]);
+	expect((await call(owner, '/user/setType', 'PUT', { userId: 3, type: 1 })).code).toBe(200);
+	expect(roles()).toEqual([1, 2, 1, 1]);
+});
+
+it('撤销目标变更或关闭密码登录时不误删凭证、不误退设备；成功后按选择下线', async () => {
+	await bindFirst();
+	const a = seedLegacyPasskey(db, 'login', { userId: 2 });
+	const b = seedLegacyPasskey(db, 'login', { userId: 2 });
+	const intent = { userId: 2, passkeyIds: [a.passkeyId, b.passkeyId], signOut: true };
+	const revoke = async input => call(owner, '/user/passkeys/revoke', 'POST', {
+		...input, proof: await approval('revokeUserPasskeys', input),
+	});
+	expect((await call(member, '/my/sessions')).code).toBe(200);
+	expect((await revoke({ ...intent, passkeyIds: [a.passkeyId, crypto.randomUUID()] })).code).toBe(409);
+	db.exec('UPDATE setting SET password_login=1');
+	expect((await revoke(intent)).code).toBe(409);
+	expect((await call(member, '/my/sessions')).code).toBe(200);
+	expect((await call(owner, '/user/passkeys?userId=2')).data.list).toHaveLength(2);
+	db.exec('UPDATE setting SET password_login=0');
+	expect((await revoke(intent)).data.list).toEqual([]);
+	expect((await call(member, '/my/sessions')).code).toBe(401);
+	expect((await call(owner, '/my/sessions')).code).toBe(200);
 });
 
 it('拒绝空名称、无权限、通配符、未知接口、重复授权和非法有效期', async () => {

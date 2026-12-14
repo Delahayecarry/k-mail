@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import * as Dialog from '@radix-ui/react-dialog'
+import { AnimatePresence, motion } from 'motion/react'
 import {
-  ArrowDownWideNarrow,
-  ArrowUpNarrowWide,
   Ban,
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Crown,
   Filter,
   Fingerprint,
-  Info,
+  KeyRound,
   Loader2,
   Mailbox,
   MoreHorizontal,
@@ -21,12 +22,16 @@ import {
   Trash2,
   UserPlus,
   UserRound,
+  UserRoundCheck,
+  UsersRound,
   X,
 } from 'lucide-react'
 import dayjs from 'dayjs'
 import { toast } from 'sonner'
 import { http } from '@/lib/api'
-import { cn, formatFullDate, getAvatarTone, getInitials } from '@/lib/utils'
+import { cn, copyToClipboard, formatFullDate, getAvatarTone, getInitials } from '@/lib/utils'
+import { UserPasskeys } from './UserPasskeys'
+import { openAccountSecurity } from './owner-passkey'
 import {
   Button,
   Dropdown,
@@ -63,15 +68,32 @@ import {
 const DICT = {
   zh: {
     title: '用户列表',
-    desc: '管理所有注册用户：权限身份、状态、邮箱与发件额度',
-    searchByEmail: '输入邮箱搜索',
+    desc: '管理账号、身份权限与登录安全',
+    searchByEmail: '搜索邮箱或 #用户 ID',
+    allRoles: '全部身份',
+    roleStatus: '身份与状态',
+    passkeyFilter: '全部 Passkey',
+    bound: '已绑定',
+    unbound: '未绑定',
+    managePasskeys: '管理 Passkey',
+    myPasskeys: '前往账户与安全',
+    passkeyNote: '站长的通行密钥请在个人设置中管理。',
+    sort: '排序方式',
+    byActivity: '最近活跃',
+    registered: '注册',
+    neverActive: '暂无活动',
+    copyEmail: '复制邮箱',
+    copied: '邮箱已复制',
+    copyFailed: '复制失败',
+    close: '关闭',
+    retry: '重试',
+    loadFailed: '用户列表加载失败',
+    pageSelect: '选择本页用户',
     search: '搜索',
     all: '全部',
     active: '正常',
     banned: '封禁',
     deleted: '已删除',
-    sortDesc: '注册时间：新 → 旧',
-    sortAsc: '注册时间：旧 → 新',
     refresh: '刷新',
     resetFilters: '重置筛选',
     newest: '最新注册',
@@ -85,9 +107,9 @@ const DICT = {
     selected: '已选 {n} 项',
     clearSelection: '取消选择',
     tabEmailAddress: '邮箱地址',
-    tabReceived: '收件数量',
-    tabSent: '发件数量',
-    tabMailboxes: '邮箱数量',
+    tabReceived: '收件',
+    tabSent: '发件',
+    tabMailboxes: '邮箱',
     tabRegisteredAt: '注册时间',
     tabStatus: '状态',
     tabRole: '身份',
@@ -102,6 +124,9 @@ const DICT = {
     chgPwd: '修改密码',
     perm: '权限身份',
     setRole: '设置身份',
+    batchRole: '批量设置身份',
+    roleTargets: '将为以下 {n} 位用户设置相同的身份',
+    deletedRole: '请先取消选择已删除的用户',
     btnBan: '禁用',
     enable: '启用',
     banUser: '封禁用户',
@@ -165,19 +190,35 @@ const DICT = {
     unlimited: '无限制',
     basicInfo: '基本信息',
     activity: '登录活动',
-    overview: '数据统计',
   },
   en: {
     title: 'Users',
-    desc: 'Manage all registered users: roles, status, addresses and send quota',
-    searchByEmail: 'Enter email to search',
+    desc: 'Manage accounts, roles and sign-in security',
+    searchByEmail: 'Search email or #user ID',
+    allRoles: 'All roles',
+    roleStatus: 'Role & status',
+    passkeyFilter: 'All passkeys',
+    bound: 'With passkeys',
+    unbound: 'No passkeys',
+    managePasskeys: 'Manage passkeys',
+    myPasskeys: 'Account & security',
+    passkeyNote: 'Manage the site owner’s passkeys in personal settings.',
+    sort: 'Sort by',
+    byActivity: 'Last active',
+    registered: 'Joined',
+    neverActive: 'No activity',
+    copyEmail: 'Copy email',
+    copied: 'Email copied',
+    copyFailed: 'Could not copy email',
+    close: 'Close',
+    retry: 'Retry',
+    loadFailed: 'Could not load users',
+    pageSelect: 'Select users on this page',
     search: 'Search',
     all: 'All',
     active: 'Active',
     banned: 'Banned',
     deleted: 'Deleted',
-    sortDesc: 'Registered: newest first',
-    sortAsc: 'Registered: oldest first',
     refresh: 'Refresh',
     resetFilters: 'Reset filters',
     newest: 'Newest',
@@ -191,9 +232,9 @@ const DICT = {
     selected: '{n} selected',
     clearSelection: 'Clear',
     tabEmailAddress: 'Email address',
-    tabReceived: 'Received',
+    tabReceived: 'Inbox',
     tabSent: 'Sent',
-    tabMailboxes: 'Addresses',
+    tabMailboxes: 'Mailboxes',
     tabRegisteredAt: 'Registered at',
     tabStatus: 'Status',
     tabRole: 'Role',
@@ -208,6 +249,9 @@ const DICT = {
     chgPwd: 'Change password',
     perm: 'Role',
     setRole: 'Set role',
+    batchRole: 'Change roles',
+    roleTargets: 'Assign the same role to these {n} users',
+    deletedRole: 'Deselect deleted users first',
     btnBan: 'Ban',
     enable: 'Enable',
     banUser: 'Ban user',
@@ -271,7 +315,6 @@ const DICT = {
     unlimited: 'Unlimited',
     basicInfo: 'Basics',
     activity: 'Login activity',
-    overview: 'Statistics',
   },
 }
 
@@ -301,6 +344,7 @@ interface UserRow {
   receiveEmailCount: number
   sendEmailCount: number
   accountCount: number
+  passkeyCount?: number
   delReceiveEmailCount: number
   delSendEmailCount: number
   delAccountCount: number
@@ -334,10 +378,14 @@ interface Query {
   email: string
   num: number
   size: number
-  timeSort: number
+  sort: 'newest' | 'oldest' | 'activity'
   status: number
+  roleId: number
+  passkey: 'all' | 'bound' | 'unbound'
 }
 
+type StatusCounts = Record<'all' | 'active' | 'banned' | 'deleted', number>
+const initialQuery: Query = { email: '', num: 1, size: 15, sort: 'newest', status: -1, roleId: -1, passkey: 'all' }
 type CountKey = 'receive' | 'send' | 'account'
 type CountScope = Array<'normal' | 'del'>
 
@@ -367,16 +415,18 @@ function formatMinute(time?: string | null) {
 }
 
 function loadStoredQuery(): Query {
-  const base: Query = { email: '', num: 1, size: 15, timeSort: 0, status: -1 }
+  const base = initialQuery
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return base
-    const saved = JSON.parse(raw) as Partial<Query>
+    const saved = JSON.parse(raw) as Partial<Query> & { timeSort?: number }
     return {
       ...base,
-      num: Number(saved.num) > 0 ? Number(saved.num) : 1,
+      num: Number.isSafeInteger(saved.num) && Number(saved.num) > 0 ? Number(saved.num) : 1,
       size: PAGE_SIZES.includes(Number(saved.size)) ? Number(saved.size) : 15,
-      timeSort: saved.timeSort ? 1 : 0,
+      sort: saved.sort === 'oldest' || saved.sort === 'activity' ? saved.sort : saved.timeSort ? 'oldest' : 'newest',
+      roleId: Number.isSafeInteger(saved.roleId) && Number(saved.roleId) >= 0 ? Number(saved.roleId) : -1,
+      passkey: saved.passkey === 'bound' || saved.passkey === 'unbound' ? saved.passkey : 'all',
       status: [-1, 0, 1, -2].includes(Number(saved.status)) ? Number(saved.status) : -1,
     }
   } catch {
@@ -402,18 +452,14 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
   const tt = pick(lang, DICT) as TT
   const { confirm, confirmElement } = useConfirm(lang)
 
-  const myType = useMemo(() => {
-    const t = (user as unknown as { type?: number }).type
-    if (typeof t === 'number') return t
-    return user.permKeys?.includes('*') ? 0 : -1
-  }, [user])
-
   const canAdd = hasPerm('user:add')
   const canSetPwd = hasPerm('user:set-pwd')
   const canSetType = hasPerm('user:set-type')
   const canSetStatus = hasPerm('user:set-status')
   const canDelete = hasPerm('user:delete')
+  const canSelect = canDelete || canSetType
   const canResetSend = hasPerm('user:reset-send')
+  const isOwner = user.permKeys.includes('*')
 
   /* ---------- 列表状态 ---------- */
   const [query, setQuery] = useState<Query>(loadStoredQuery)
@@ -421,7 +467,11 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
   const emailRef = useRef('')
   const [reloadTick, setReloadTick] = useState(0)
   const [users, setUsers] = useState<UserRow[]>([])
+  const [detailsId, setDetailsId] = useState<number | null>(null)
+  const [detailsTab, setDetailsTab] = useState<'info' | 'passkeys'>('info')
   const [total, setTotal] = useState(0)
+  const [counts, setCounts] = useState<StatusCounts | null>(null)
+  const [loadError, setLoadError] = useState('')
   const [loading, setLoading] = useState(true)
   const [firstLoad, setFirstLoad] = useState(true)
   const [selected, setSelected] = useState<Set<number>>(new Set())
@@ -434,14 +484,17 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
   const reqId = useRef(0)
 
   useEffect(() => {
-    const { num, size, timeSort, status } = query
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ num, size, timeSort, status }))
+    const { num, size, sort, status, roleId, passkey } = query
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ num: query.email ? 1 : num, size, sort, status, roleId, passkey }))
   }, [query])
 
   const loadRoles = useCallback(() => {
     http
       .get<RoleOption[]>('/role/selectUse')
-      .then((list) => setRoles(list || []))
+      .then((list) => {
+        setRoles(list || [])
+        setQuery(q => q.roleId > 0 && !list?.some(r => r.roleId === q.roleId) ? { ...q, roleId: -1, num: 1 } : q)
+      })
       .catch((err: Error) => toast.error(err.message))
   }, [])
 
@@ -451,34 +504,52 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
 
   useEffect(() => {
     const id = ++reqId.current
+    const controller = new AbortController()
     setLoading(true)
+    setLoadError('')
+    setSelected(new Set())
     const params: Record<string, string | number> = {
-      email: query.email,
+      keyword: query.email,
       num: query.num,
       size: query.size,
-      timeSort: query.timeSort,
+      timeSort: query.sort === 'oldest' ? 1 : 0,
     }
+    if (query.roleId >= 0) params.roleId = query.roleId
+    if (query.passkey !== 'all') params.passkey = query.passkey
+    if (query.sort === 'activity') params.sort = 'activity'
     if (query.status === -2) {
       params.isDel = 1
     } else {
       params.status = query.status
     }
     http
-      .get<{ list: UserRow[]; total: number }>('/user/list', params)
+      .get<{ list: UserRow[]; total: number; counts: StatusCounts }>('/user/list', params, controller.signal)
       .then((data) => {
-        if (id !== reqId.current) return
+        if (id !== reqId.current || controller.signal.aborted) return
+        const lastPage = Math.max(1, Math.ceil(data.total / query.size))
+        if (query.num > lastPage) {
+          setQuery(q => ({ ...q, num: lastPage }))
+          return
+        }
         setUsers(data.list || [])
+        setDetailsId(prev => data.list?.some(row => row.userId === prev) ? prev : null)
         setTotal(data.total || 0)
-        setSelected(new Set())
+        setCounts(data.counts ?? null)
       })
       .catch((err: Error) => {
-        if (id === reqId.current) toast.error(err.message)
+        if (id !== reqId.current || controller.signal.aborted) return
+        setUsers([])
+        setDetailsId(null)
+        setCounts(null)
+        setTotal(0)
+        setLoadError(err.message || tt('loadFailed'))
       })
       .finally(() => {
-        if (id !== reqId.current) return
+        if (id !== reqId.current || controller.signal.aborted) return
         setLoading(false)
         setFirstLoad(false)
       })
+    return () => controller.abort()
   }, [query, reloadTick])
 
   const reload = () => setReloadTick((n) => n + 1)
@@ -491,7 +562,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
     return roles.find((r) => r.roleId === type)?.name ?? ''
   }
 
-  const canOperate = (row: UserRow) => !(row.type === 0 && myType !== 0)
+  const canOperate = (row: UserRow) => row.type !== 0 || isOwner
 
   /* ---------- 工具栏 ---------- */
   const submitSearch = () =>
@@ -506,12 +577,14 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
     return () => window.clearTimeout(id)
   }, [emailInput])
 
-  const isFiltered = query.email !== '' || query.status !== -1 || query.timeSort !== 0
+  const isFiltered = emailInput !== '' || query.status !== -1 || query.sort !== 'newest' ||
+    query.roleId !== -1 || query.passkey !== 'all' || Object.values(countScopes).some(scope => scope.length !== 2)
 
   const resetFilters = () => {
     emailRef.current = ''
     setEmailInput('')
-    setQuery((q) => ({ ...q, email: '', num: 1, status: -1, timeSort: 0 }))
+    setQuery(q => ({ ...initialQuery, size: q.size }))
+    setCountScopes({ receive: ['normal', 'del'], send: ['normal', 'del'], account: ['normal', 'del'] })
   }
 
   const refresh = () => {
@@ -519,7 +592,10 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
     loadRoles()
   }
 
-  const selectableIds = users.filter((u) => u.type !== 0).map((u) => u.userId)
+  const selectable = (row: UserRow) => row.type !== 0 && (canDelete || !row.isDel)
+  const selectableIds = users.filter(selectable).map(u => u.userId)
+  const selectedUsers = users.filter(row => selected.has(row.userId))
+  const hasDeleted = selectedUsers.some(row => row.isDel !== 0)
   const allChecked = selectableIds.length > 0 && selectableIds.every((id) => selected.has(id))
   const someChecked = selectableIds.some((id) => selected.has(id))
 
@@ -574,6 +650,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
     try {
       await http.put('/user/setStatus', { status, userId: row.userId })
       patchUser(row.userId, { status })
+      reload()
       toast.success(tt('saveSuccessMsg'))
     } catch (err) {
       toast.error((err as Error).message)
@@ -605,21 +682,21 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
   }
 
   // 修改身份
-  const [typeTarget, setTypeTarget] = useState<UserRow | null>(null)
+  const [typeTargets, setTypeTargets] = useState<UserRow[]>([])
   const [typeValue, setTypeValue] = useState<number | null>(null)
   const [typeSaving, setTypeSaving] = useState(false)
-  const openSetType = (row: UserRow) => {
-    setTypeValue(row.type)
-    setTypeTarget(row)
+  const openSetType = (...targets: UserRow[]) => {
+    setTypeValue(targets.length === 1 ? targets[0].type : null)
+    setTypeTargets(targets)
   }
   const submitType = async () => {
-    if (!typeTarget || typeSaving || typeTarget.type === 0) return
+    if (!typeTargets.length || typeSaving || typeTargets.some(row => !row.type || row.isDel)) return
     if (typeValue === null || typeValue === undefined) return toast.error(tt('emptyRole'))
     setTypeSaving(true)
     try {
-      await http.put('/user/setType', { type: typeValue, userId: typeTarget.userId })
-      patchUser(typeTarget.userId, { type: typeValue })
-      setTypeTarget(null)
+      const userIds = typeTargets.map(row => row.userId)
+      await http.put('/user/setType', { type: typeValue, ...(userIds.length === 1 ? { userId: userIds[0] } : { userIds }) })
+      setTypeTargets([])
       toast.success(tt('saveSuccessMsg'))
       // 身份变化会影响发件额度信息，静默刷新一次
       reload()
@@ -644,6 +721,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
     try {
       await http.put('/user/restore', { userId: restoreTarget.userId, type: restoreType })
       patchUser(restoreTarget.userId, { isDel: 0 })
+      reload()
       setRestoreTarget(null)
       toast.success(tt('restoreSuccessMsg'))
     } catch (err) {
@@ -691,9 +769,16 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
   }
 
   // 详情 / 邮箱
-  const [detailsId, setDetailsId] = useState<number | null>(null)
   const detailsUser = users.find((u) => u.userId === detailsId) ?? null
   const [accountsUser, setAccountsUser] = useState<UserRow | null>(null)
+  const showDetails = (row: UserRow, tab: 'info' | 'passkeys' = 'info') => {
+    setDetailsId(row.userId)
+    setDetailsTab(tab)
+  }
+  const copyEmail = async (email: string) => {
+    if (await copyToClipboard(email)) toast.success(tt('copied'))
+    else toast.error(tt('copyFailed'))
+  }
 
   const resetSendCount = async (row: UserRow) => {
     const ok = await confirm({ title: fill(tt('reSendConfirm'), { msg: row.email }), confirmText: tt('reset') })
@@ -724,14 +809,14 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
 
   const renderMenuItems = (row: UserRow) => {
     const items: ReactNode[] = []
-    if (canSetPwd && row.type !== 0)
+    if (canSetPwd && row.type !== 0 && !row.isDel)
       items.push(
         <DropdownItem key="pwd" onSelect={() => openSetPwd(row)}>
-          <Fingerprint className="h-4 w-4 text-fg-3" />
+          <KeyRound className="h-4 w-4 text-fg-3" />
           {tt('chgPwd')}
         </DropdownItem>
       )
-    if (canSetType)
+    if (canSetType && row.type !== 0 && !row.isDel)
       items.push(
         <DropdownItem key="type" onSelect={() => openSetType(row)}>
           <ShieldCheck className="h-4 w-4 text-fg-3" />
@@ -754,13 +839,21 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
           </DropdownItem>
         )
     }
+    if (isOwner) items.push(
+      <DropdownItem key="keys" onSelect={() => showDetails(row, 'passkeys')}>
+        <Fingerprint className="size-4 text-fg-3" />{tt('managePasskeys')}
+      </DropdownItem>
+    )
     if (items.length) items.push(<DropdownSeparator key="sep1" />)
     items.push(
+      <DropdownItem key="copy" onSelect={() => void copyEmail(row.email)}>
+        <Copy className="size-4 text-fg-3" />{tt('copyEmail')}
+      </DropdownItem>,
       <DropdownItem key="accounts" onSelect={() => setAccountsUser(row)}>
         <Mailbox className="h-4 w-4 text-fg-3" />
         {tt('userEmail')}
       </DropdownItem>,
-      <DropdownItem key="details" onSelect={() => setDetailsId(row.userId)}>
+      <DropdownItem key="details" onSelect={() => showDetails(row)}>
         <UserRound className="h-4 w-4 text-fg-3" />
         {tt('userDetails')}
       </DropdownItem>
@@ -793,65 +886,107 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
   }
 
   const pages = Math.max(1, Math.ceil(total / query.size))
-  const colSpan = canDelete ? 9 : 8
+  const colSpan = canSelect ? 9 : 8
 
-  const statusTabs: Array<{ value: number; label: string; dot: string }> = [
-    { value: -1, label: tt('all'), dot: '' },
-    { value: 0, label: tt('active'), dot: 'bg-emerald-500' },
-    { value: 1, label: tt('banned'), dot: 'bg-red-500' },
-    { value: -2, label: tt('deleted'), dot: 'bg-fg-3' },
-  ]
+  const statusTabs = [
+    { value: -1, key: 'all', Icon: UsersRound, tone: 'bg-accent-soft text-accent-ink' },
+    { value: 0, key: 'active', Icon: UserRoundCheck, tone: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' },
+    { value: 1, key: 'banned', Icon: Ban, tone: 'bg-red-500/10 text-red-600 dark:text-red-400' },
+    { value: -2, key: 'deleted', Icon: Trash2, tone: 'bg-surface-3 text-fg-2' },
+  ] as const
+  const passkeyButton = (row: UserRow) => {
+    const count = row.passkeyCount
+    const label = count == null ? '—' : count ? (lang === 'zh' ? `${count} 把` : String(count)) : tt('unbound')
+    return (
+      <button type="button" disabled={!isOwner} title={isOwner ? tt('managePasskeys') : undefined}
+        aria-label={`${row.email} · Passkey · ${label}`}
+        className={cn('inline-flex max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-xs tabular-nums transition-colors',
+          count ? 'bg-violet-500/10 font-medium text-violet-700 dark:text-violet-300' : 'text-fg-3',
+          isOwner && 'cursor-pointer hover:bg-violet-500/15 hover:text-violet-600 dark:hover:text-violet-300')}
+        onClick={e => { e.stopPropagation(); showDetails(row, 'passkeys') }}>
+        <Fingerprint className="size-4 shrink-0" /><span className="truncate">{label}</span>
+      </button>
+    )
+  }
+
+  const roleButton = (row: UserRow) => {
+    const editable = canSetType && row.type !== 0 && row.isDel === 0
+    return (
+      <button type="button" disabled={!editable}
+        title={editable ? tt('clickToSetRole') : toRoleName(row.type)}
+        onClick={e => { e.stopPropagation(); openSetType(row) }}
+        className={cn('inline-flex min-w-0 max-w-full items-center gap-1 text-left text-[12.5px] font-medium',
+          row.type === 0 ? 'text-accent-ink' : 'text-fg-2', editable && 'cursor-pointer hover:text-accent-ink')}>
+        {row.type === 0 && <Crown className="size-3.5 shrink-0" />}
+        <span className="truncate">{toRoleName(row.type) || '—'}</span>
+        {editable && <ChevronRight className="size-3 shrink-0 text-fg-3" />}
+      </button>
+    )
+  }
+
+  const filterStyle = (active: boolean) => active ? 'border-accent/50 bg-accent-soft text-accent-ink' : ''
 
   const toolbar = (
-    <>
-      <SearchInput
-        value={emailInput}
-        onChange={(v) => {
-          emailRef.current = v
-          setEmailInput(v)
-        }}
-        onSubmit={submitSearch}
-        placeholder={tt('searchByEmail')}
-        className="sm:w-72"
-      />
-      <div className="inline-flex h-9 min-w-0 max-w-full items-center overflow-x-auto rounded-xl bg-surface-2 p-0.5 [scrollbar-width:none] max-sm:flex-1 [&::-webkit-scrollbar]:hidden">
-        {statusTabs.map((s) => (
-          <button
-            key={s.value}
-            type="button"
-            onClick={() => setQuery((q) => (q.status === s.value ? q : { ...q, status: s.value, num: 1 }))}
-            className={cn(
-              'inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-2.5 text-[13px] transition-colors cursor-pointer sm:px-3',
-              query.status === s.value ? 'bg-surface font-medium text-fg shadow-card' : 'text-fg-3 hover:text-fg'
-            )}
-          >
-            {s.dot && <span className={cn('h-1.5 w-1.5 rounded-full', s.dot)} />}
-            {s.label}
-          </button>
-        ))}
+    <div className="@container w-full min-w-0">
+      <div role="group" aria-label={tt('tabStatus')} className="grid grid-cols-4 gap-1.5 @min-[600px]:gap-3">
+        {statusTabs.map(({ value, key, Icon, tone }) => {
+          const current = query.status === value
+          return (
+            <button key={key} type="button" aria-pressed={current}
+              onClick={() => setQuery(q => q.status === value ? q : { ...q, status: value, num: 1 })}
+              className={cn(
+                'flex min-w-0 cursor-pointer flex-col items-center gap-0.5 rounded-xl border px-1 py-2 transition-colors',
+                '@min-[560px]:flex-row @min-[560px]:gap-2 @min-[560px]:px-3 @min-[700px]:rounded-2xl @min-[700px]:py-3 @min-[700px]:px-4',
+                current ? 'border-accent/50 bg-accent-soft text-accent-ink' : 'border-line bg-surface text-fg-2 hover:border-line-strong hover:bg-surface-2'
+              )}>
+              <span className={cn('hidden size-8 shrink-0 items-center justify-center rounded-xl @min-[560px]:flex', tone)}><Icon className="size-4" /></span>
+              <span className="max-w-full truncate text-xs font-medium @min-[700px]:text-[13px]">{tt(key)}</span>
+              <span className={cn('max-w-full truncate text-base font-semibold tabular-nums tracking-tight @min-[560px]:ml-auto @min-[700px]:text-xl',
+                !current && 'text-fg', loading && 'opacity-60')}>{counts?.[key]?.toLocaleString() ?? '—'}</span>
+            </button>
+          )
+        })}
       </div>
-      {isFiltered && (
-        <Button variant="ghost" size="sm" className="h-9" onClick={resetFilters}>
-          <X className="h-3.5 w-3.5" />
-          {tt('resetFilters')}
-        </Button>
-      )}
-      <div className="ml-auto flex items-center gap-1">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-9"
-          title={query.timeSort ? tt('sortAsc') : tt('sortDesc')}
-          onClick={() => setQuery((q) => ({ ...q, timeSort: q.timeSort ? 0 : 1, num: 1 }))}
-        >
-          {query.timeSort ? <ArrowUpNarrowWide className="h-4 w-4" /> : <ArrowDownWideNarrow className="h-4 w-4" />}
-          <span className="hidden sm:inline">{query.timeSort ? tt('oldest') : tt('newest')}</span>
-        </Button>
-        <Button variant="ghost" size="icon" title={tt('refresh')} onClick={refresh}>
-          <RefreshCw className={cn('h-4 w-4', loading && !firstLoad && 'animate-spin')} />
-        </Button>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <SearchInput
+          value={emailInput}
+          onChange={v => { emailRef.current = v; setEmailInput(v) }}
+          onSubmit={submitSearch}
+          placeholder={tt('searchByEmail')}
+          className="min-w-0 flex-1 basis-[60%] @min-[670px]:basis-40 @min-[900px]:max-w-sm"
+        />
+        <div className="order-2 flex w-full min-w-0 gap-2 @min-[670px]:order-none @min-[670px]:w-auto">
+          <Select<number> label={tt('tabRole')} value={query.roleId}
+            className={cn('flex-1 @max-[670px]:gap-1 @max-[670px]:px-2 @max-[670px]:text-xs @min-[670px]:w-32 @min-[670px]:flex-none @min-[900px]:w-40', filterStyle(query.roleId !== -1))}
+            contentClassName="max-w-[min(360px,90vw)]"
+            options={[{ value: -1, label: tt('allRoles') }, { value: 0, label: tt('admin') },
+              ...roles.map(role => ({ value: role.roleId, label: role.name }))]}
+            onChange={roleId => setQuery(q => ({ ...q, roleId, num: 1 }))} />
+          <Select<Query['passkey']> label="Passkey" value={query.passkey}
+            className={cn('flex-[1.4] @max-[670px]:gap-1 @max-[670px]:px-2 @max-[670px]:text-xs @min-[670px]:w-[162px] @min-[670px]:flex-none', filterStyle(query.passkey !== 'all'))}
+            options={[{ value: 'all', label: tt('passkeyFilter') },
+              { value: 'bound', label: lang === 'zh' ? '已绑定 Passkey' : tt('bound') },
+              { value: 'unbound', label: lang === 'zh' ? '未绑定 Passkey' : tt('unbound') }]}
+            onChange={passkey => setQuery(q => ({ ...q, passkey, num: 1 }))} />
+          <Select<Query['sort']> label={tt('sort')} value={query.sort} align="end"
+            className={cn('flex-1 @max-[670px]:gap-1 @max-[670px]:px-2 @max-[670px]:text-xs @min-[670px]:w-32 @min-[670px]:flex-none', filterStyle(query.sort !== 'newest'))}
+            options={[{ value: 'newest', label: tt('newest') }, { value: 'oldest', label: tt('oldest') },
+              { value: 'activity', label: tt('byActivity') }]}
+            onChange={sort => setQuery(q => ({ ...q, sort, num: 1 }))} />
+        </div>
+        <div className="ml-auto flex items-center gap-1">
+          {isFiltered && (
+            <Button variant="ghost" size="sm" className="size-9 px-0 @min-[850px]:w-auto @min-[850px]:px-3"
+              title={tt('resetFilters')} aria-label={tt('resetFilters')} onClick={resetFilters}>
+              <RotateCcw className="size-4" /><span className="hidden @min-[850px]:inline">{tt('resetFilters')}</span>
+            </Button>
+          )}
+          <Button variant="ghost" size="icon" title={tt('refresh')} aria-label={tt('refresh')} disabled={loading} onClick={refresh}>
+            <RefreshCw className={cn('size-4', loading && !firstLoad && 'animate-spin')} />
+          </Button>
+        </div>
       </div>
-    </>
+    </div>
   )
 
   return (
@@ -869,50 +1004,64 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
         ) : undefined
       }
       toolbar={toolbar}
+      bodyClassName="@container"
     >
-      {canDelete && selected.size > 0 && (
-        <div className="mb-3 flex flex-wrap items-center gap-3 rounded-2xl bg-accent-soft px-4 py-2.5 text-[13px] text-accent-ink">
+      {loadError && (
+        <div role="alert" className="rc-group flex flex-wrap items-center justify-between gap-3 p-4 text-[13px] text-fg-2">
+          {loadError}<Button size="sm" onClick={refresh}>{tt('retry')}</Button>
+        </div>
+      )}
+      {canSelect && selected.size > 0 && (
+        <div className="sticky top-0 z-10 mb-3 flex flex-wrap items-center gap-2 rounded-2xl border border-accent/20 bg-surface px-4 py-2.5 text-[13px] text-accent-ink shadow-card">
           <span className="font-medium">{fill(tt('selected'), { n: selected.size })}</span>
           <button type="button" className="text-xs underline-offset-2 hover:underline cursor-pointer" onClick={() => setSelected(new Set())}>
             {tt('clearSelection')}
           </button>
-          <Button
-            variant="danger"
-            size="sm"
-            className="ml-auto"
-            onClick={deleteSelected}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            {tt('deleteSelected')}
-          </Button>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {canSetType && (
+              <Button variant="soft" size="sm" disabled={hasDeleted || loading}
+                onClick={() => openSetType(...selectedUsers)}>
+                <ShieldCheck className="size-3.5" />{tt('batchRole')}
+              </Button>
+            )}
+            {canDelete && (
+              <Button variant="danger" size="sm" disabled={loading} onClick={deleteSelected}>
+                <Trash2 className="size-3.5" />{tt('deleteSelected')}
+              </Button>
+            )}
+          </div>
+          {canSetType && hasDeleted && <span className="w-full text-xs text-fg-3">{tt('deletedRole')}</span>}
         </div>
       )}
 
-      <Table className="hidden md:block" tableClassName="table-fixed min-w-[980px]">
+      <Table className={cn('hidden', !loadError && '@min-[760px]:block')} tableClassName="table-fixed min-w-0">
         <colgroup>
-          {canDelete && <col className="w-[52px]" />}
+          {canSelect && <col className="w-[44px]" />}
           <col />
+          <col className="w-[122px] @min-[1060px]:w-[148px]" />
+          <col className="w-[108px] @min-[1060px]:w-[132px]" />
+          <col className="w-[82px] @min-[1060px]:w-[94px]" />
+          <col className="w-[68px] @min-[1060px]:w-[90px]" />
+          <col className="w-[88px] @min-[1060px]:w-[94px]" />
+          <col className="hidden w-[155px] @min-[940px]:table-column @min-[1060px]:w-[182px]" />
           <col className="w-[92px]" />
-          <col className="w-[92px]" />
-          <col className="w-[92px]" />
-          <col className="w-[148px]" />
-          <col className="w-[96px]" />
-          <col className="w-[148px]" />
-          <col className="w-[116px]" />
         </colgroup>
         <THead>
-          {canDelete ? (
-            <TH>
+          {canSelect ? (
+            <TH className="pr-0">
               <Checkbox
+                label={<span className="sr-only">{tt('pageSelect')}</span>}
                 checked={allChecked}
                 indeterminate={someChecked}
-                disabled={selectableIds.length === 0}
+                disabled={loading || selectableIds.length === 0}
                 onChange={toggleAll}
               />
             </TH>
           ) : null}
-          <TH>{tt('tabUser')}</TH>
-          <TH className="text-right">
+          <TH className="px-2">{tt('tabUser')}</TH>
+          <TH className="px-2">{tt('roleStatus')}</TH>
+          <TH className="px-3">Passkey</TH>
+          <TH className="px-1 text-right">
             <CountHeader
               label={tt('tabReceived')}
               scope={countScopes.receive}
@@ -920,7 +1069,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
               tt={tt}
             />
           </TH>
-          <TH className="text-right">
+          <TH className="px-1 text-right">
             <CountHeader
               label={tt('tabSent')}
               scope={countScopes.send}
@@ -928,7 +1077,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
               tt={tt}
             />
           </TH>
-          <TH className="text-right">
+          <TH className="px-1 text-right">
             <CountHeader
               label={tt('tabMailboxes')}
               scope={countScopes.account}
@@ -936,9 +1085,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
               tt={tt}
             />
           </TH>
-          <TH className="pl-8">{tt('tabRole')}</TH>
-          <TH>{tt('tabStatus')}</TH>
-          <TH>{tt('tabRegisteredAt')}</TH>
+          <TH className="hidden pl-5 @min-[940px]:table-cell">{tt('recentActivity')}</TH>
           <TH className="text-right">{tt('tabSetting')}</TH>
         </THead>
         <TBody>
@@ -953,14 +1100,13 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
             const platform = oauthPlatform(row)
             const isCtx = ctxMenu?.userId === row.userId
             const isSelected = selected.has(row.userId)
-            const roleEditable = operable && canSetType && row.type !== 0
             return (
               <tr
                 key={row.userId}
                 onClick={() => {
                   const sel = window.getSelection()
                   if (sel && sel.toString().trim()) return
-                  setDetailsId(row.userId)
+                  showDetails(row)
                 }}
                 onContextMenu={(e) => {
                   if (!operable) return
@@ -977,29 +1123,36 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
                   loading && 'opacity-60'
                 )}
               >
-                {canDelete ? (
-                  <TD>
+                {canSelect ? (
+                  <TD className="pr-0">
                     <span onClick={(e) => e.stopPropagation()}>
                       <Checkbox
+                        label={<span className="sr-only">{row.email}</span>}
                         checked={isSelected}
-                        disabled={row.type === 0}
+                        disabled={loading || !selectable(row)}
                         onChange={(next) => toggleOne(row.userId, next)}
                       />
                     </span>
                   </TD>
                 ) : null}
-                <TD>
-                  <div className="flex min-w-0 items-center gap-3">
+                <TD className="px-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
                     <UserAvatar row={row} size="md" />
                     <div className="min-w-0">
-                      <div
-                        className="truncate font-medium text-fg transition-colors group-hover:text-accent"
-                        title={row.email}
-                      >
-                        {row.email}
+                      <div className="flex min-w-0 items-center gap-1">
+                        <button type="button" className="cursor-pointer truncate text-left text-[13px] font-medium text-fg transition-colors group-hover:text-accent-ink"
+                          onClick={e => { e.stopPropagation(); showDetails(row) }} title={row.email}>{row.email}</button>
+                        <button type="button" title={tt('copyEmail')} aria-label={`${tt('copyEmail')} ${row.email}`}
+                          className="hidden shrink-0 cursor-pointer rounded p-1 text-fg-3 opacity-0 transition-opacity hover:bg-surface-3 hover:text-fg group-hover:opacity-100 focus-visible:opacity-100 @min-[1060px]:block"
+                          onClick={e => { e.stopPropagation(); void copyEmail(row.email) }}>
+                          <Copy className="size-3" />
+                        </button>
                       </div>
                       <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-fg-3">
                         <span className="shrink-0 tabular-nums">#{row.userId}</span>
+                        <span className="truncate @min-[940px]:hidden" title={formatMinute(row.createTime)}>
+                          {tt('registered')} {fromNow(row.createTime, lang)}
+                        </span>
                         {platform && (
                           <>
                             <span className="h-2.5 w-px shrink-0 bg-line-strong" />
@@ -1013,48 +1166,35 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
                     </div>
                   </div>
                 </TD>
+                <TD className="px-2">
+                  <div className="flex flex-col items-start gap-1">
+                    {roleButton(row)}
+                    {statusBadge(row)}
+                  </div>
+                </TD>
+                <TD className="px-1">{passkeyButton(row)}</TD>
                 <CountCell value={countValue(row, 'receive', countScopes.receive)} />
                 <CountCell value={countValue(row, 'send', countScopes.send)} />
-                <CountCell value={countValue(row, 'account', countScopes.account)} />
-                <TD className="pl-8">
-                  <button
-                    type="button"
-                    disabled={!roleEditable}
-                    title={roleEditable ? tt('clickToSetRole') : undefined}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      openSetType(row)
-                    }}
-                    className={cn(
-                      'inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors',
-                      row.type === 0
-                        ? 'bg-accent-soft text-accent'
-                        : 'bg-surface-3 text-fg-2',
-                      roleEditable && 'cursor-pointer hover:ring-1 hover:ring-accent/40 hover:text-accent'
-                    )}
-                  >
-                    {row.type === 0 && <Crown className="h-3 w-3 shrink-0" />}
-                    <span className="truncate">{toRoleName(row.type) || '—'}</span>
-                  </button>
+                <TD className="px-2 text-right tabular-nums">
+                  <button type="button" disabled={!operable} title={tt('userEmail')}
+                    className="rounded-lg px-1.5 py-1 font-medium enabled:cursor-pointer enabled:hover:bg-accent-soft enabled:hover:text-accent-ink"
+                    onClick={e => { e.stopPropagation(); setAccountsUser(row) }}>{countValue(row, 'account', countScopes.account)}</button>
                 </TD>
-                <TD>{statusBadge(row)}</TD>
-                <TD>
-                  <div className="whitespace-nowrap tabular-nums text-fg-2" title={formatFullDate(row.createTime)}>
-                    {formatMinute(row.createTime)}
+                <TD className="hidden pl-5 pr-0 @min-[940px]:table-cell">
+                  <div className="truncate tabular-nums text-fg-2" title={formatFullDate(row.activeTime)}>
+                    {fromNow(row.activeTime, lang) || tt('neverActive')}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-fg-3">{fromNow(row.createTime, lang)}</div>
+                  <div className="mt-0.5 truncate text-[11px] tabular-nums text-fg-3" title={formatFullDate(row.createTime)}>
+                    {tt('registered')} {formatMinute(row.createTime).slice(0, 10)}
+                    <span className="hidden @min-[1060px]:inline">{formatMinute(row.createTime).slice(10)}</span>
+                  </div>
                 </TD>
-                <TD className="text-right">
+                <TD className="pl-0 text-right">
                   {operable ? (
                     <div className="flex items-center justify-end gap-0.5" onClick={(e) => e.stopPropagation()}>
-                      <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                        <RowIcon title={tt('userEmail')} onClick={() => setAccountsUser(row)}>
-                          <Mailbox className="h-4 w-4" />
-                        </RowIcon>
-                        <RowIcon title={tt('userDetails')} onClick={() => setDetailsId(row.userId)}>
-                          <Info className="h-4 w-4" />
-                        </RowIcon>
-                      </span>
+                      <RowIcon title={tt('userEmail')} onClick={() => setAccountsUser(row)}>
+                        <Mailbox className="size-4" />
+                      </RowIcon>
                       <Dropdown modal={false}>
                         <DropdownTrigger asChild>
                           <button
@@ -1083,11 +1223,15 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
       </Table>
 
       {/* 小屏幕用卡片列表代替表格 */}
-      <div className="space-y-2.5 md:hidden">
+      <div className={cn('grid grid-cols-1 gap-3 @min-[640px]:grid-cols-2 @min-[760px]:hidden', loadError && 'hidden')}>
+        {canSelect && !!users.length && (
+          <Checkbox checked={allChecked} indeterminate={someChecked} onChange={toggleAll} disabled={loading || !selectableIds.length}
+            label={tt('pageSelect')} className="col-span-full ml-1 text-xs text-fg-2" />
+        )}
         {loading && users.length === 0 ? (
-          <LoadingBlock />
+          <div className="col-span-full"><LoadingBlock /></div>
         ) : users.length === 0 ? (
-          <div className="rc-group py-10 text-center text-[13px] text-fg-3">{tt('noUsers')}</div>
+          <div className="rc-group col-span-full py-10 text-center text-[13px] text-fg-3">{tt('noUsers')}</div>
         ) : (
           users.map((row) => {
             const operable = canOperate(row)
@@ -1096,7 +1240,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
             return (
               <div
                 key={row.userId}
-                onClick={() => setDetailsId(row.userId)}
+                onClick={() => showDetails(row)}
                 className={cn(
                   'rc-group cursor-pointer p-4 transition-colors active:bg-surface-2/70',
                   isSelected && 'ring-1 ring-accent/40',
@@ -1104,22 +1248,23 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
                 )}
               >
                 <div className="flex items-center gap-3">
-                  {canDelete && (
+                  {canSelect && (
                     <span onClick={(e) => e.stopPropagation()}>
                       <Checkbox
                         checked={isSelected}
-                        disabled={row.type === 0}
+                        label={<span className="sr-only">{row.email}</span>}
+                        disabled={loading || !selectable(row)}
                         onChange={(next) => toggleOne(row.userId, next)}
                       />
                     </span>
                   )}
                   <UserAvatar row={row} size="md" />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-fg">{row.email}</div>
+                    <button type="button" className="block max-w-full cursor-pointer truncate font-medium text-fg">{row.email}</button>
                     <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-fg-3">
                       <span className="tabular-nums">#{row.userId}</span>
                       {platform && <span className="font-medium text-violet-600 dark:text-violet-300">{platform}</span>}
-                      <span className="truncate">{fromNow(row.createTime, lang)}</span>
+                      <span className="truncate">{tt('byActivity')} · {fromNow(row.activeTime, lang) || '—'}</span>
                     </div>
                   </div>
                   {operable && (
@@ -1142,16 +1287,9 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
                   )}
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  {roleButton(row)}
                   {statusBadge(row)}
-                  <span
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
-                      row.type === 0 ? 'bg-accent-soft text-accent' : 'bg-surface-3 text-fg-2'
-                    )}
-                  >
-                    {row.type === 0 && <Crown className="h-3 w-3" />}
-                    {toRoleName(row.type) || '—'}
-                  </span>
+                  <span className="ml-auto">{passkeyButton(row)}</span>
                 </div>
                 <div className="mt-3 grid grid-cols-3 gap-2 border-t border-line pt-3 text-center">
                   {(
@@ -1188,7 +1326,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
               options={PAGE_SIZES.map((n) => ({ value: n, label: fill(tt('perPage'), { n }) }))}
               className="w-28"
             />
-            <span className="hidden text-fg-3/80 md:inline">{tt('rowHint')}</span>
+            <span className="hidden text-fg-3/80 @min-[760px]:inline">{tt('rowHint')}</span>
           </div>
           <PageButtons page={query.num} pages={pages} onChange={(num) => setQuery((q) => ({ ...q, num }))} />
         </div>
@@ -1218,7 +1356,7 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
         onOpenChange={(o) => !o && setPwdTarget(null)}
         title={tt('changePassword')}
         description={pwdTarget?.email}
-        icon={<Fingerprint className="h-5 w-5" />}
+        icon={<KeyRound className="h-5 w-5" />}
         maxWidth="max-w-sm"
       >
         <form
@@ -1242,31 +1380,37 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
 
       {/* 修改身份 */}
       <Modal
-        open={Boolean(typeTarget)}
-        onOpenChange={(o) => !o && setTypeTarget(null)}
-        title={tt('changePerm')}
-        description={typeTarget?.email}
+        open={typeTargets.length > 0}
+        onOpenChange={o => !o && setTypeTargets([])}
+        title={tt(typeTargets.length > 1 ? 'batchRole' : 'changePerm')}
+        description={typeTargets.length > 1 ? fill(tt('roleTargets'), { n: typeTargets.length }) : typeTargets[0]?.email}
         icon={<ShieldCheck className="h-5 w-5" />}
         maxWidth="max-w-sm"
       >
         <div className="space-y-5">
-          {typeTarget?.type === 0 ? (
-            <Input disabled value={tt('admin')} readOnly />
-          ) : (
-            <Select<number>
-              value={typeValue}
-              onChange={setTypeValue}
-              options={roles.map((r) => ({ value: r.roleId, label: r.name }))}
-              placeholder={tt('selectRole')}
-              className="w-full"
-            />
+          {typeTargets.length > 1 && (
+            <ul className="max-h-44 divide-y divide-line overflow-y-auto rounded-xl bg-surface-2 px-3 text-xs">
+              {typeTargets.map(row => (
+                <li key={row.userId} className="flex justify-between gap-2 py-2.5">
+                  <span className="truncate" title={row.email}>{row.email}</span>
+                  <span className="max-w-[40%] shrink-0 truncate text-fg-3">{toRoleName(row.type)}</span>
+                </li>
+              ))}
+            </ul>
           )}
+          <Select<number>
+            value={typeValue} disabled={typeSaving}
+            onChange={setTypeValue}
+            options={roles.map((r) => ({ value: r.roleId, label: r.name }))}
+            placeholder={tt('selectRole')}
+            className="w-full"
+          />
           <ModalFooter
             tt={tt}
-            onCancel={() => setTypeTarget(null)}
+            onCancel={() => setTypeTargets([])}
             onSubmit={submitType}
             loading={typeSaving}
-            disabled={typeTarget?.type === 0}
+            disabled={!typeValue || typeTargets.every(row => row.type === typeValue)}
             submitText={tt('save')}
           />
         </div>
@@ -1390,12 +1534,26 @@ export default function UsersPage({ lang, user, config, hasPerm }: AdminPageProp
       />
 
       {/* 用户详情 */}
-      <DetailsModal
+      <DetailsDrawer
         row={detailsUser}
+        lang={lang}
+        tab={detailsTab}
+        setTab={setDetailsTab}
+        isOwner={isOwner}
+        onPasskeysChanged={reload}
+        onCopy={copyEmail}
+        onAccounts={detailsUser && canOperate(detailsUser) ? () => {
+          setDetailsId(null)
+          setAccountsUser(detailsUser)
+        } : undefined}
+        onRole={detailsUser && canSetType && detailsUser.type !== 0 && !detailsUser.isDel ? () => {
+          setDetailsId(null)
+          openSetType(detailsUser)
+        } : undefined}
         onClose={() => setDetailsId(null)}
         roleName={detailsUser ? toRoleName(detailsUser.type) : ''}
         statusBadge={detailsUser ? statusBadge(detailsUser) : null}
-        canResetSend={canResetSend}
+        canResetSend={canResetSend && Boolean(detailsUser && canOperate(detailsUser))}
         onResetSend={resetSendCount}
         tt={tt}
       />
@@ -1417,7 +1575,7 @@ function fromNow(time: string | null | undefined, lang: 'zh' | 'en') {
 
 function CountCell({ value }: { value: number }) {
   return (
-    <TD className={cn('text-right tabular-nums', value ? 'font-medium text-fg' : 'text-fg-3/70')}>
+    <TD className={cn('px-3 text-right tabular-nums', value ? 'font-medium text-fg' : 'text-fg-3/70')}>
       {value}
     </TD>
   )
@@ -1426,9 +1584,12 @@ function CountCell({ value }: { value: number }) {
 /** 页码按钮：首尾页 + 当前页附近，其余用省略号 */
 function PageButtons({ page, pages, onChange }: { page: number; pages: number; onChange: (page: number) => void }) {
   const items: Array<number | 'gap'> = []
-  for (let i = 1; i <= pages; i++) {
-    if (i === 1 || i === pages || Math.abs(i - page) <= 1) items.push(i)
-    else if (items[items.length - 1] !== 'gap') items.push('gap')
+  let last = 0
+  for (const i of new Set([1, page - 1, page, page + 1, pages])) {
+    if (i < 1 || i > pages) continue
+    if (i > last + 1) items.push('gap')
+    items.push(i)
+    last = i
   }
   const btn = 'flex h-8 min-w-8 items-center justify-center rounded-lg px-2 tabular-nums transition-colors cursor-pointer disabled:pointer-events-none disabled:opacity-40'
   return (
@@ -1445,6 +1606,7 @@ function PageButtons({ page, pages, onChange }: { page: number; pages: number; o
           <button
             key={it}
             type="button"
+            aria-current={it === page ? 'page' : undefined}
             onClick={() => onChange(it)}
             className={cn(btn, it === page ? 'bg-accent font-medium text-white' : 'text-fg-2 hover:bg-surface-2')}
           >
@@ -1549,7 +1711,8 @@ function CountHeader({
 }) {
   const filtered = scope.length !== 2
   const toggle = (key: 'normal' | 'del', checked: boolean) => {
-    onChange((['normal', 'del'] as const).filter((k) => (k === key ? checked : scope.includes(k))))
+    const next = (['normal', 'del'] as const).filter((k) => (k === key ? checked : scope.includes(k)))
+    if (next.length) onChange(next)
   }
   return (
     <span className="inline-flex items-center gap-1">
@@ -1727,8 +1890,16 @@ function AccountsModal({
   )
 }
 
-function DetailsModal({
+function DetailsDrawer({
   row,
+  lang,
+  tab,
+  setTab,
+  isOwner,
+  onPasskeysChanged,
+  onCopy,
+  onAccounts,
+  onRole,
   onClose,
   roleName,
   statusBadge,
@@ -1737,6 +1908,14 @@ function DetailsModal({
   tt,
 }: {
   row: UserRow | null
+  lang: 'zh' | 'en'
+  tab: 'info' | 'passkeys'
+  setTab: (tab: 'info' | 'passkeys') => void
+  isOwner: boolean
+  onPasskeysChanged: () => void
+  onCopy: (email: string) => void
+  onAccounts?: () => void
+  onRole?: () => void
   onClose: () => void
   roleName: string
   statusBadge: ReactNode
@@ -1744,6 +1923,91 @@ function DetailsModal({
   onResetSend: (row: UserRow) => void
   tt: TT
 }) {
+  const platform = row ? oauthPlatform(row) : null
+
+  return (
+    <Dialog.Root open={!!row} onOpenChange={open => !open && onClose()}>
+      <AnimatePresence>
+        {row && (
+          <Dialog.Portal forceMount>
+            <Dialog.Overlay asChild forceMount>
+              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                className="fixed inset-0 z-50 bg-slate-900/25 backdrop-blur-[2px] dark:bg-black/55" />
+            </Dialog.Overlay>
+            <Dialog.Content forceMount aria-describedby={undefined}
+              className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[500px] focus:outline-none sm:p-2">
+              <motion.div initial={{ x: 48, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 48, opacity: 0 }}
+                transition={{ type: 'spring', stiffness: 440, damping: 38 }}
+                className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface shadow-pop sm:rounded-2xl">
+                <div className="shrink-0 border-b border-line bg-surface-2/40 px-4 pb-4 pt-3 sm:px-5">
+                  <div className="flex items-center justify-between">
+                    <Dialog.Title className="text-[13px] font-semibold">{tt('userDetails')} <span className="ml-1 font-normal text-fg-3">#{row.userId}</span></Dialog.Title>
+                    <Dialog.Close asChild><Button variant="ghost" size="icon" aria-label={tt('close')}><X className="size-4" /></Button></Dialog.Close>
+                  </div>
+                  <div className="mt-3 flex items-center gap-3">
+                    <UserAvatar row={row} size="lg" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1">
+                        <span className="break-all text-[15px] font-semibold">{row.email}</span>
+                        <RowIcon title={tt('copyEmail')} onClick={() => onCopy(row.email)}><Copy className="size-3.5" /></RowIcon>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        {statusBadge}
+                        {roleName && <Badge className="max-w-full" tone="blue"><span className="truncate">{roleName}</span></Badge>}
+                        {platform && <Badge tone="violet">{platform}</Badge>}
+                      </div>
+                    </div>
+                  </div>
+                  {isOwner && (
+                    <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-surface-3/70 p-1">
+                      {(['info', 'passkeys'] as const).map(id => (
+                        <button type="button" key={id} aria-pressed={tab === id} onClick={() => setTab(id)}
+                          className={cn('flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-[13px] transition-colors',
+                            tab === id ? 'bg-surface font-medium text-fg shadow-card' : 'text-fg-3 hover:text-fg')}>
+                          {id === 'info' ? <><UserRound className="size-4" />{tt('basicInfo')}</> :
+                            <><Fingerprint className="size-4" />Passkey · {row.passkeyCount ?? '—'}</>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div key={tab} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-5 sm:px-5">
+                  {isOwner && tab === 'passkeys' ? row.type === 0 ? (
+                    <div className="rc-group flex flex-col items-center gap-3 p-6 text-center">
+                      <ShieldCheck className="size-7 text-accent" />
+                      <p className="text-[13px] text-fg-2">{tt('passkeyNote')}</p>
+                      <Button variant="soft" onClick={() => { onClose(); openAccountSecurity() }}>{tt('myPasskeys')}</Button>
+                    </div>
+                  ) : (
+                    <UserPasskeys key={row.userId} userId={row.userId} email={row.email} lang={lang} onChanged={onPasskeysChanged} />
+                  ) : <>
+                    <div className="flex flex-wrap gap-2">
+                      {onAccounts && <Button size="sm" onClick={onAccounts}><Mailbox className="size-3.5" />{tt('userEmail')}</Button>}
+                      {onRole && <Button size="sm" onClick={onRole}><ShieldCheck className="size-3.5" />{tt('setRole')}</Button>}
+                      {isOwner && <Button size="sm" variant="soft" onClick={() => setTab('passkeys')}>
+                        <Fingerprint className="size-3.5" />{tt('managePasskeys')}
+                      </Button>}
+                    </div>
+                    <UserOverview row={row} tt={tt} roleName={roleName} canResetSend={canResetSend} onResetSend={onResetSend} />
+                  </>}
+                </div>
+              </motion.div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
+      </AnimatePresence>
+    </Dialog.Root>
+  )
+}
+
+function UserOverview({ row, tt, roleName, canResetSend, onResetSend }: {
+  row: UserRow
+  tt: TT
+  roleName: string
+  canResetSend: boolean
+  onResetSend: (row: UserRow) => void
+}) {
+  const unknown = <span className="text-fg-3">{tt('unknown')}</span>
   const sendTypeLabel = (a: SendAction) => {
     if (a.sendType === 'day') return tt('daily')
     if (a.sendType === 'count') return tt('totalType')
@@ -1756,91 +2020,51 @@ function DetailsModal({
     if (!r.sendAction.sendCount) return tt('unlimited')
     return `${r.sendCount ?? 0} / ${r.sendAction.sendCount}`
   }
-  const platform = row ? oauthPlatform(row) : null
-  const unknown = <span className="text-fg-3">{tt('unknown')}</span>
-
   return (
-    <Modal
-      open={Boolean(row)}
-      onOpenChange={(o) => !o && onClose()}
-      title={tt('userDetails')}
-      icon={<UserRound className="h-5 w-5" />}
-      maxWidth="max-w-lg"
-    >
-      {row && (
-        <div className="max-h-[70vh] space-y-4 overflow-y-auto">
-          <div className="flex items-center gap-3 rounded-2xl bg-surface-2 px-4 py-3">
-            <UserAvatar row={row} size="lg" />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[14px] font-semibold text-fg" title={row.email}>
-                {row.email}
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {statusBadge}
-                {roleName && <Badge tone="blue">{roleName}</Badge>}
-                {platform && <Badge tone="violet">{platform}</Badge>}
-              </div>
-            </div>
+    <>
+      <div className="grid grid-cols-3 gap-2">
+        {([
+          ['tabReceived', row.receiveEmailCount, row.delReceiveEmailCount],
+          ['tabSent', row.sendEmailCount, row.delSendEmailCount],
+          ['tabMailboxes', row.accountCount, row.delAccountCount],
+        ] as const).map(([key, amount, deleted]) => (
+          <div key={key} className="rounded-xl bg-surface-2 p-3">
+            <div className="text-xs text-fg-3">{tt(key)}</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums">{amount}</div>
+            {deleted > 0 && <span className="text-[11px] text-fg-3">{tt('deleted')} +{deleted}</span>}
           </div>
+        ))}
+      </div>
 
-          {(row.platform || row.username) && (
-            <DetailGroup>
-              <DetailItem label={tt('username')}>{row.username || unknown}</DetailItem>
-              {row.trustLevel !== null && row.trustLevel !== undefined && (
-                <DetailItem label={tt('trustLevel')}>
-                  <Badge tone="green">{row.trustLevel}</Badge>
-                </DetailItem>
-              )}
-            </DetailGroup>
-          )}
-
-          <DetailGroup title={tt('overview')}>
-            <DetailItem label={tt('tabReceived')}>
-              {row.receiveEmailCount}
-              {row.delReceiveEmailCount > 0 && <span className="ml-1.5 text-fg-3">(+{row.delReceiveEmailCount} {tt('deleted')})</span>}
-            </DetailItem>
-            <DetailItem label={tt('tabSent')}>
-              {row.sendEmailCount}
-              {row.delSendEmailCount > 0 && <span className="ml-1.5 text-fg-3">(+{row.delSendEmailCount} {tt('deleted')})</span>}
-            </DetailItem>
-            <DetailItem label={tt('tabMailboxes')}>
-              {row.accountCount}
-              {row.delAccountCount > 0 && <span className="ml-1.5 text-fg-3">(+{row.delAccountCount} {tt('deleted')})</span>}
-            </DetailItem>
-            <DetailItem label={tt('sendEmail')}>
-              <span className="flex flex-wrap items-center gap-2">
-                <span className="tabular-nums">{sendCountLabel(row)}</span>
-                {row.sendAction?.hasPerm && sendTypeLabel(row.sendAction) && (
-                  <Badge tone="blue">{sendTypeLabel(row.sendAction)}</Badge>
-                )}
-                {canResetSend && row.sendAction?.hasPerm && Boolean(row.sendAction.sendCount) && (
-                  <Button variant="soft" size="sm" className="h-6 px-2.5" onClick={() => onResetSend(row)}>
-                    <RotateCcw className="h-3 w-3" />
-                    {tt('reset')}
-                  </Button>
-                )}
-              </span>
-            </DetailItem>
-          </DetailGroup>
-
-          <DetailGroup title={tt('basicInfo')}>
-            <DetailItem label={tt('tabRegisteredAt')}>{formatMinute(row.createTime) || unknown}</DetailItem>
-            <DetailItem label={tt('perm')}>{roleName || unknown}</DetailItem>
-            <DetailItem label={tt('registrationIp')}>{row.createIp || unknown}</DetailItem>
-          </DetailGroup>
-
-          <DetailGroup title={tt('activity')}>
-            <DetailItem label={tt('recentIP')}>{row.activeIp || unknown}</DetailItem>
-            <DetailItem label={tt('recentActivity')}>
-              {row.activeTime ? formatFullDate(row.activeTime).slice(0, 10) : unknown}
-            </DetailItem>
-            <DetailItem label={tt('loginDevice')}>{row.device || unknown}</DetailItem>
-            <DetailItem label={tt('loginSystem')}>{row.os || unknown}</DetailItem>
-            <DetailItem label={tt('browserLogin')}>{row.browser || unknown}</DetailItem>
-          </DetailGroup>
-        </div>
-      )}
-    </Modal>
+      <DetailGroup title={tt('basicInfo')}>
+        {(row.platform || row.username) && <DetailItem label={tt('username')}>{row.username || unknown}</DetailItem>}
+        {row.trustLevel != null && <DetailItem label={tt('trustLevel')}><Badge tone="green">{row.trustLevel}</Badge></DetailItem>}
+        <DetailItem label={tt('tabRegisteredAt')}>{formatMinute(row.createTime) || unknown}</DetailItem>
+        <DetailItem label={tt('perm')}>{roleName || unknown}</DetailItem>
+        <DetailItem label={tt('registrationIp')}>{row.createIp || unknown}</DetailItem>
+        <DetailItem label={tt('sendEmail')}>
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="tabular-nums">{sendCountLabel(row)}</span>
+            {row.sendAction?.hasPerm && sendTypeLabel(row.sendAction) && (
+              <Badge tone="blue">{sendTypeLabel(row.sendAction)}</Badge>
+            )}
+            {canResetSend && row.sendAction?.hasPerm && Boolean(row.sendAction.sendCount) && (
+              <Button variant="soft" size="sm" className="h-6 px-2.5" onClick={() => onResetSend(row)}>
+                <RotateCcw className="size-3" />
+                {tt('reset')}
+              </Button>
+            )}
+          </span>
+        </DetailItem>
+      </DetailGroup>
+      <DetailGroup title={tt('activity')}>
+        <DetailItem label={tt('recentIP')}>{row.activeIp || unknown}</DetailItem>
+        <DetailItem label={tt('recentActivity')}>{formatFullDate(row.activeTime) || unknown}</DetailItem>
+        <DetailItem label={tt('loginDevice')}>{row.device || unknown}</DetailItem>
+        <DetailItem label={tt('loginSystem')}>{row.os || unknown}</DetailItem>
+        <DetailItem label={tt('browserLogin')}>{row.browser || unknown}</DetailItem>
+      </DetailGroup>
+    </>
   )
 }
 

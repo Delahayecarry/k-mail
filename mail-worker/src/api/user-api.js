@@ -5,6 +5,7 @@ import userContext from '../security/user-context';
 import accountService from '../service/account-service';
 import BizError from '../error/biz-error';
 import { t } from '../i18n/i18n';
+import passkeys from '../service/user-passkey-service';
 
 // 站长密钥不能禁用或删除签发账号（批量操作也一样）。
 function protectOwner(c, ids) {
@@ -44,6 +45,16 @@ app.put('/user/setType', async (c) => {
 
 app.get('/user/list', async (c) => {
 	const data = await userService.list(c, c.req.query(), userContext.getUserId(c));
+	return c.json(result.ok(data));
+});
+
+app.get('/user/passkeys', async c => {
+	const data = await passkeys.adminList(c, Number(c.req.query('userId')));
+	return c.json(result.ok(data));
+});
+
+app.post('/user/passkeys/revoke', async c => {
+	const data = await passkeys.adminRevoke(c, await c.req.json().catch(() => null));
 	return c.json(result.ok(data));
 });
 

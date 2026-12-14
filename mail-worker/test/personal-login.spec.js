@@ -325,6 +325,17 @@ it('密码登录必须通过 Turnstile，通行密钥使用独立的凭证验证
 	expect(verify).toHaveBeenCalledTimes(2);
 });
 
+it('Passkey 校验通过后、签发会话前撤销凭证，阻止已在途的登录', async () => {
+	const key = await bind();
+	const update = userService.updateUserInfo.bind(userService);
+	vi.spyOn(userService, 'updateUserInfo').mockImplementationOnce(async (...args) => {
+		db.prepare('DELETE FROM user_passkey WHERE passkey_id = ?').run(key.passkeyId);
+		return update(...args);
+	});
+	expect((await signIn()).code).toBe(401);
+	expectStoredSessions(1);
+});
+
 it('人机验证先于邀请码和邮箱查询，成功注册后最后一个名额不能重复使用', async () => {
 	await env.kv.put(kvConst.SETTING, JSON.stringify({ emailPrefixFilter: '', regKey: 0, registerVerify: 0 }));
 	db.exec(`INSERT INTO reg_key (code, count, role_id, expire_time) VALUES ('invite', 1, 1, '2099-01-01 00:00:00')`);

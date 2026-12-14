@@ -229,14 +229,14 @@ const loginService = {
 	},
 
 	// 仅接受经 WebAuthn 或已绑定的 OAuth 身份确认的内部用户 ID，签发前重新检查账号。
-	async loginVerifiedUser(c, userId, expectedEmail) {
+	async loginVerifiedUser(c, userId, expectedEmail, passkeyId) {
 		const user = await userService.selectByIdIncludeDel(c, userId);
 		checkAccount(user);
 		if (expectedEmail !== undefined && user.email !== expectedEmail) throw new BizError(t('identityMismatch'), 403);
-		return this.issueSession(c, user);
+		return this.issueSession(c, user, passkeyId);
 	},
 
-	async issueSession(c, userRow) {
+	async issueSession(c, userRow, passkeyId) {
 		const version = await sessionVersion(c.env, userRow);
 		const { userId } = userRow;
 		const uuid = uuidv4();
@@ -245,7 +245,7 @@ const loginService = {
 		const expiresAt = (Math.floor(now / 1000) + constant.TOKEN_EXPIRE) * 1000;
 		const jwt = await JwtUtils.generateToken(c, { userId, token: uuid, gen: constant.AUTH_GEN, exp: expiresAt / 1000 });
 		const removed = await insertSession(c.env, userRow, version, await sessionId(uuid), expiresAt,
-			{ ...agent, ip: reqUtils.sessionIp(c), loginAt: new Date(now).toISOString() });
+			{ ...agent, ip: reqUtils.sessionIp(c), loginAt: new Date(now).toISOString() }, passkeyId);
 		if (!removed) throw new BizError(t('authExpired'), 401);
 		await disconnectSessions(c.env, userId, removed);
 		return jwt;
