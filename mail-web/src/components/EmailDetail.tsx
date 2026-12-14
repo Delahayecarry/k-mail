@@ -482,6 +482,7 @@ export function EmailDetail({
           <ShadowHtml
             html={email.content}
             images={images}
+            lang={lang}
             linkSource={linkSourceOf(email)}
             forcePaper={effectivePaper}
             translations={segmentMap}
@@ -493,14 +494,14 @@ export function EmailDetail({
             <TranslatedText text={translatedPlain} original={plainText} linkSource={linkSourceOf(email)} />
             {separateOriginal && (
               <div className="mt-4 border-t border-line pt-4">
-                <ShadowHtml html={email.content} images={images} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
+                <ShadowHtml html={email.content} images={images} lang={lang} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
               </div>
             )}
           </>
         )}
       </div>
     ) : email.content && viewMode === 'html' ? (
-      <ShadowHtml html={email.content} images={images} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
+      <ShadowHtml html={email.content} images={images} lang={lang} forcePaper={effectivePaper} linkSource={linkSourceOf(email)} />
     ) : (
       <pre className="whitespace-pre-wrap break-words font-sans text-[13.5px] leading-relaxed text-fg">
         {plainText || '(Empty)'}

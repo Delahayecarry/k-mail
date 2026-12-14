@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { RefreshCw } from 'lucide-react'
 import DOMPurify from 'dompurify'
 import { useTheme } from '@/lib/theme'
+import type { Lang } from '@/lib/i18n'
 import { bodyToPlainText, cn } from '@/lib/utils'
 import { applyTranslations, BILINGUAL_CLASS, type TranslateMode } from '@/lib/html-segments'
 import { requestOpenLink, type LinkSource } from '@/lib/link-guard'
@@ -32,6 +34,7 @@ function hasHardcodedTemplateBg(rawHtml: string): boolean {
 export function ShadowHtml({
   html,
   images,
+  lang,
   forcePaper,
   translations,
   translateMode = 'replace',
@@ -40,6 +43,7 @@ export function ShadowHtml({
 }: {
   html: string
   images?: ImageGrants
+  lang: Lang
   /** 'light' 强制白底信纸；'dark' 强制深色阅读；'auto' 智能判断 */
   forcePaper?: 'auto' | 'light' | 'dark'
   /** 段落译文（src → dst），传入时渲染后就地替换 */
@@ -53,9 +57,31 @@ export function ShadowHtml({
   const linkSourceRef = useRef(linkSource)
   linkSourceRef.current = linkSource
   const hostRef = useRef<HTMLDivElement>(null)
+  const failed = useRef(new Map<HTMLImageElement, string>())
+  const [failedCount, setFailedCount] = useState(0)
+  const [expired, setExpired] = useState(false)
   const appliedRef = useRef(onTranslationApplied)
   appliedRef.current = onTranslationApplied
   const { isDark } = useTheme()
+
+  function retryImages() {
+    if (!images || images.expiresAt <= Date.now()) {
+      setExpired(true)
+      return
+    }
+    // 仅重试失败的代理请求，不重新加载已成功的图片，也不回退到发件人原地址。
+    const attempt = String(Date.now())
+    for (const [img, src] of failed.current) {
+      const url = new URL(src)
+      url.searchParams.set('retry', attempt)
+      // picture 和 srcset 会优先于 src，重试时沿用浏览器已选中的图片。
+      img.closest('picture')?.querySelectorAll('source').forEach(source => source.removeAttribute('srcset'))
+      img.removeAttribute('srcset')
+      img.src = url.href
+    }
+    failed.current.clear()
+    setFailedCount(0)
+  }
 
   const useDarkSurface = useMemo(() => {
     if (!isDark) return false
@@ -72,9 +98,13 @@ export function ShadowHtml({
     // 先在未挂载的文档内处理资源，再插入 shadow tree，避免浏览器抢先直连外链。
     const clean = DOMPurify.sanitize(html, { ...MAIL_SANITIZE_OPTIONS, RETURN_DOM_FRAGMENT: true }) ?? document.createDocumentFragment()
     const origin = new URL(getApiBaseUrl()).origin
+    const stale = !!images && images.expiresAt <= Date.now()
+    setExpired(stale)
+    setFailedCount(0)
+    const failures = failed.current
     mapMailImages(clean, url => {
       const grant = images?.tokens[url]
-      return grant && images.expiresAt > Date.now() ? origin + imagePath(url, grant) : ''
+      return grant && !stale ? origin + imagePath(url, grant) : ''
     }, origin)
     clean.querySelectorAll('img').forEach(img => { img.referrerPolicy = 'no-referrer' })
 
@@ -179,6 +209,19 @@ export function ShadowHtml({
       </style>
       <div class="mail-body"></div>
     `
+    const onImageResult = (event: Event) => {
+      const img = event.target
+      if (!(img instanceof HTMLImageElement)) return
+      const src = img.currentSrc || img.src
+      if (event.type === 'error' && src.startsWith(`${origin}/proxy?`)) {
+        failures.set(img, src)
+        setFailedCount(failures.size)
+      } else if (failures.delete(img)) {
+        setFailedCount(failures.size)
+      }
+    }
+    shadow.addEventListener('error', onImageResult, true)
+    shadow.addEventListener('load', onImageResult, true)
     shadow.querySelector('.mail-body')!.append(clean)
 
     shadow.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((a) => {
@@ -238,6 +281,9 @@ export function ShadowHtml({
     shadow.addEventListener('load', fitWidth, true)
 
     return () => {
+      failures.clear()
+      shadow.removeEventListener('error', onImageResult, true)
+      shadow.removeEventListener('load', onImageResult, true)
       shadow.removeEventListener('click', onClick)
       shadow.removeEventListener('load', fitWidth, true)
       ro.disconnect()
@@ -253,6 +299,18 @@ export function ShadowHtml({
           : 'bg-[#f8fafc] text-zinc-900 ring-1 ring-black/6 dark:bg-[#f4f6fb] dark:ring-white/12'
       )}
     >
+      {images && (expired || failedCount > 0) && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 bg-surface-2 px-3 py-2 text-xs text-fg-2">
+          <span>{expired
+            ? (lang === 'zh' ? '图片链接已过期，请重新打开邮件。' : 'Image links expired. Reopen the message to refresh them.')
+            : (lang === 'zh' ? `${failedCount} 张图片未能加载` : `Images not loaded: ${failedCount}`)}</span>
+          {!expired && (
+            <button type="button" onClick={retryImages} className="inline-flex cursor-pointer items-center gap-1 font-medium text-accent-ink hover:underline">
+              <RefreshCw className="size-3.5" />{lang === 'zh' ? '重试图片' : 'Retry images'}
+            </button>
+          )}
+        </div>
+      )}
       <div className={cn('overflow-x-auto', useDarkSurface ? 'p-1' : 'p-3 sm:p-5')}>
         <div ref={hostRef} />
       </div>

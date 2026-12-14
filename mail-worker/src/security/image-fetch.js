@@ -10,6 +10,10 @@ const formats = {
 	'image/webp': (_, text) => text.startsWith('RIFF') && text.slice(8, 12) === 'WEBP',
 	'image/avif': (_, text) => /^ftypavi[fs]$/.test(text.slice(4, 12))
 };
+const aliases = new Map([
+	['image/jpg', 'image/jpeg'], ['image/pjpeg', 'image/jpeg'],
+	['image/x-png', 'image/png'], ['image/apng', 'image/png']
+]);
 
 const publicHost = host => host.length <= 253 && host.includes('.') &&
 	host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)) &&
@@ -39,8 +43,9 @@ function publicAddress(value) {
 // 在 Workers 的公网 fetch 边界外再检查 DNS；解析失败、混合公网/非公网结果均拒绝。
 async function publicDns(host, signal) {
 	const answers = await Promise.all(['A', 'AAAA'].map(async type => {
+		// 当前 Workers 兼容日期不支持 redirect: 'error'。手动模式不跟随跳转，下面拒绝非 2xx。
 		const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=${type}`, {
-			signal, redirect: 'error', headers: { ...anonymousHeaders, Accept: 'application/dns-json' }
+			signal, redirect: 'manual', headers: { ...anonymousHeaders, Accept: 'application/dns-json' }
 		});
 		if (!res.ok) {
 			await res.body?.cancel();
@@ -71,8 +76,11 @@ async function reject(res, status) {
 
 async function imageResponse(res, limit, signal) {
 	if (res.status !== 200 || !res.body) return reject(res, 502);
-	const type = res.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
-	if (!Object.hasOwn(formats, type)) return reject(res, 415);
+	const declared = res.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+	const type = aliases.get(declared) || declared;
+	// 部分 CDN 对没有扩展名的图片只返回通用二进制类型。仅对这些响应按文件头识别。
+	const generic = !type || type === 'application/octet-stream' || type === 'binary/octet-stream';
+	if (!generic && !Object.hasOwn(formats, type)) return reject(res, 415);
 	if (Number(res.headers.get('Content-Length')) > limit) return reject(res, 413);
 
 	// 先读够文件头，随后按解码后的实际字节计数；不信任上游的长度，不缓存整张图片。
@@ -92,7 +100,9 @@ async function imageResponse(res, limit, signal) {
 		size += value.length;
 		chunks.push(value);
 	}
-	if (size < prefix.length || !formats[type](prefix, String.fromCharCode(...prefix))) {
+	const header = String.fromCharCode(...prefix);
+	const detected = Object.keys(formats).find(format => formats[format](prefix, header));
+	if (size < prefix.length || !detected || (!generic && detected !== type)) {
 		await reader.cancel();
 		return imageError(415);
 	}
@@ -114,7 +124,7 @@ async function imageResponse(res, limit, signal) {
 		cancel: () => reader.cancel()
 	});
 	return new Response(stream, { headers: {
-		'Content-Type': type,
+		'Content-Type': detected,
 		'X-Content-Type-Options': 'nosniff',
 		'Cache-Control': 'private, no-store',
 		'Content-Security-Policy': "sandbox; default-src 'none'",

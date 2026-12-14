@@ -191,6 +191,22 @@ it('检查每次跳转的 DNS，拒绝混合地址、本地别名、非标准端
 	expect(upstream).toHaveBeenCalledTimes(4);
 });
 
+it('兼容 CDN 的通用二进制类型、缺失类型和图片别名，只返回文件头确认的图片格式', async () => {
+	for (const type of ['application/octet-stream', 'binary/octet-stream', 'image/x-png', 'image/apng', null]) {
+		upstream.mockReturnValueOnce(new Response(png, { headers: type ? { 'Content-Type': type } : {} }));
+		const res = await fetchImage(imageTarget(image), 1024);
+		expect(res.status).toBe(200);
+		expect(res.headers.get('content-type')).toBe('image/png');
+		expect(new Uint8Array(await res.arrayBuffer())).toEqual(png);
+	}
+	for (const type of ['image/jpeg', 'text/html', 'image/svg+xml']) {
+		upstream.mockReturnValueOnce(new Response(png, { headers: { 'Content-Type': type } }));
+		expect((await fetchImage(imageTarget(image), 1024)).status).toBe(415);
+	}
+	upstream.mockReturnValueOnce(new Response('<html>Not an image</html>', { headers: { 'Content-Type': 'application/octet-stream' } }));
+	expect((await fetchImage(imageTarget(image), 1024)).status).toBe(415);
+});
+
 it('不透传错误响应、非图片格式、伪造图片头或超过大小限制的内容', async () => {
 	for (const [status, type, expected] of [[404, 'text/html', 502], [200, 'application/json', 415],
 		[200, 'image/svg+xml', 415], [200, 'image/jpeg', 415], [200, 'image/png', 415]]) {
