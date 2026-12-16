@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  API_KEY_SCOPES, changeScopes, curlExample, groups, keyActions, keyStatus, preflight, presets,
+  API_KEY_SCOPES, applyPreset, changeScopes, curlExample, groups, keyActions, keyStatus, preflight, presets,
 } from '../src/components/admin/api-keys/model.ts'
+
+test('跨组使用权限模板只替换目标组，保留其他组的模板及手动勾选', () => {
+  const lookup = applyPreset(presets.readOnly, 'inviteLookup')
+  const both = changeScopes(lookup, ['reg-key:add'], true)
+  assert.deepEqual(both, ['account:query', 'email:query', 'reg-key:query', 'reg-key:history', 'reg-key:add'])
+  const send = applyPreset(both, 'sendOnly')
+  assert.deepEqual(send, ['email:send', 'reg-key:query', 'reg-key:history', 'reg-key:add'])
+  assert.deepEqual(applyPreset(send, 'inviteLookup'), ['email:send', 'reg-key:query', 'reg-key:history'])
+})
 
 test('从只读模板全选我的邮箱，再选用户管理、清空用户管理，仍保留全部 7 项邮箱权限', () => {
   const mail = groups.find(group => group.id === 'mail').scopes

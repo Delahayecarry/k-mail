@@ -42,6 +42,15 @@ export const presets = {
   inviteLookup: ['reg-key:query', 'reg-key:history'],
 } satisfies Record<string, ApiKeyScope[]>
 
+// 模板只替换所属分组的权限，其他分组保留原有勾选。
+export function applyPreset(selected: ApiKeyScope[], id: keyof typeof presets) {
+  const scopes: ApiKeyScope[] = presets[id]
+  const group = API_KEY_ROUTES[scopes[0]].group
+  return API_KEY_SCOPES.filter(scope =>
+    API_KEY_ROUTES[scope].group === group ? scopes.includes(scope) : selected.includes(scope)
+  )
+}
+
 export const filters = ['all', 'active', 'paused', 'expired', 'revoked'] as const
 export type KeyFilter = typeof filters[number]
 export type KeyAction = 'details' | 'preview' | 'edit' | 'clone' | 'pause' | 'resume' | 'rotate' | 'revoke'

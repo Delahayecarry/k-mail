@@ -5,7 +5,7 @@ import { Button, Input, Modal, Select } from '@/components/ui'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '../kit'
 import {
-  API_KEY_DAYS, API_KEY_NAME_LENGTH, API_KEY_ROUTES, API_KEY_SCOPES, changeScopes, groups, presets,
+  API_KEY_DAYS, API_KEY_NAME_LENGTH, API_KEY_ROUTES, API_KEY_SCOPES, applyPreset, changeScopes, groups, presets,
   type ApiKey, type ApiKeyGroup, type ApiKeyScope, type KeyFields,
 } from './model'
 import type { KeyText } from './text'
@@ -160,11 +160,12 @@ export function KeyEditor({ t, owner, source, edit, focusScope, saving, onSave, 
           <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label={t('presets')}>
             {(Object.keys(presets) as (keyof typeof presets)[]).map(id => {
               const scopes = presets[id]
-              const active = selected.length === scopes.length && countIn(scopes) === scopes.length
+              const target = groups.find(item => item.scopes.includes(scopes[0]))!
+              const active = countIn(target.scopes) === scopes.length && countIn(scopes) === scopes.length
               const PresetIcon = presetIcons[id]
               return (
-                <button key={id} type="button" aria-pressed={active} title={t('apply').replace('{name}', t(id))}
-                  onClick={() => { setSelected(scopes); setGroup(API_KEY_ROUTES[scopes[0]].group) }}
+                <button key={id} type="button" aria-pressed={active} title={t('apply').replace('{group}', t(target.id))}
+                  onClick={() => { setSelected(prev => applyPreset(prev, id)); setGroup(target.id) }}
                   className={cn('inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border px-2 text-xs sm:px-2.5',
                     active ? 'border-accent/35 bg-accent-soft text-accent-ink' : 'border-line-strong text-fg-2 hover:bg-surface-2')}>
                   <PresetIcon className="hidden size-3.5 sm:block" />{t(id)}
