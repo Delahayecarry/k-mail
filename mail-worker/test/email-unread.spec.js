@@ -285,6 +285,20 @@ describe('mailbox paging, summary and delivery', () => {
 			.toMatchObject({ total: 2, list: [{ emailId: 11 }] });
 	});
 
+	it('filters admin mail forwarded from other mailboxes by comparing header To / Cc with the delivered address', async () => {
+		db.exec(`CREATE TABLE user(user_id INTEGER PRIMARY KEY, email TEXT);
+			INSERT INTO email (email_id, user_id, account_id, type, to_email, send_email, recipient, cc) VALUES
+				(101, 1, 1, 0, 'a@test.com', 'no-reply@asu.edu', '[{"address":"Student@ASU.edu","name":"S"}]', '[]'),
+				(102, 1, 1, 0, 'A@test.com', 'x@ext.com', '[{"address":"a@test.com","name":""}]', '[]'),
+				(103, 1, 1, 0, 'a@test.com', 'x@ext.com', '[{"address":"other@ext.com","name":""}]', '[{"address":"a@test.com","name":""}]'),
+				(104, 1, 1, 0, 'a@test.com', 'News@ext.com', '[{"address":"news@ext.com","name":""}]', '[]'),
+				(105, 1, 1, 0, 'a@test.com', 'x@ext.com', '[{"name":"team","group":[{"address":"t1@ext.com","name":""}]}]', NULL),
+				(106, 1, 1, 1, 'a@test.com', 'a@test.com', '[{"address":"out@ext.com","name":""}]', '[]')`);
+		const page = await emailService.allList(c, { type: 'forward', summary: 1, size: 20 });
+		expect(page.list.map(m => m.emailId).sort()).toEqual([101, 105]);
+		expect(page.total).toBe(2);
+	});
+
 	it('finds outgoing recipient addresses without matching JSON keys or scanning bodies in general admin search', async () => {
 		db.exec(`CREATE TABLE user(user_id INTEGER PRIMARY KEY, email TEXT);
 			CREATE INDEX idx_email_to_email_nocase ON email(to_email COLLATE NOCASE);

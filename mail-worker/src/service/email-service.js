@@ -398,6 +398,18 @@ const emailService = {
 			.all();
 	},
 
+	/**
+	 * 从其他邮箱转发进来的邮件：信头 To / Cc（JSON）里没有实际收件邮箱 to_email，
+	 * 且去掉发件人自己后仍有别的地址（密送群发常把 To 写成发件人，不算转发）。
+	 * 与前端 mail-recipients.ts 的 originalRecipients 判断保持一致。
+	 */
+	forwardedCondition() {
+		const headers = sql`lower(coalesce(${email.recipient}, '') || coalesce(${email.cc}, ''))`;
+		return sql`(${email.toEmail} != ''
+			AND instr(${headers}, '"' || lower(${email.toEmail}) || '"') = 0
+			AND replace(${headers}, '"' || lower(coalesce(${email.sendEmail}, '')) || '"', '') LIKE '%@%')`;
+	},
+
 	allEmailListFilters(params, search = adminMailSearch(params)) {
 		const { emailId, type, timeSort, withCursor = true, startDate, endDate, metric, match } = params;
 		const conditions = [
@@ -419,6 +431,10 @@ const emailService = {
 
 		if (type === 'noone') {
 			conditions.push(eq(email.status, emailConst.status.NOONE));
+		}
+
+		if (type === 'forward') {
+			conditions.push(eq(email.type, emailConst.type.RECEIVE), this.forwardedCondition());
 		}
 
 		// 看板跳转使用精确分组键，不能把排行名称当作模糊查询（尤其是域名和 +tag 别名）。

@@ -12,7 +12,9 @@ export function parseAddressList(raw?: string | null): MailAddress[] {
   try {
     const list = JSON.parse(value)
     if (Array.isArray(list)) {
+      // postal-mime 会把地址组（如 "team: a@x.com, b@x.com;"）解析成 { name, group: [...] }，展开成成员
       return list
+        .flatMap((item) => (Array.isArray(item?.group) ? item.group : [item]))
         .map((item) =>
           typeof item === 'string'
             ? { address: item.trim(), name: '' }
@@ -38,6 +40,38 @@ export function sentRecipients(email: EmailItem & { cc?: string | null; bcc?: st
     cc: parseAddressList(email.cc),
     bcc: parseAddressList(email.bcc),
   }
+}
+
+const normalizeAddress = (address: string) => address.trim().toLowerCase()
+
+/**
+ * 收到的邮件如果是从其他邮箱转发进来的，返回信头里的原收件人。
+ * 判断依据：信头 To / Cc 里都没有实际收件的邮箱（toEmail）。
+ * 排除发件人自己（密送群发时 To 常写成发件人），To 为空时退回 Cc。
+ * 与 mail-worker email-service 的 forwardedCondition（全部邮件「转发邮件」筛选）保持一致。
+ */
+export function originalRecipients(
+  email: Pick<EmailItem, 'type' | 'toEmail' | 'sendEmail' | 'recipient'> & { cc?: string | null }
+): MailAddress[] {
+  if (isSentEmail(email)) return []
+  const delivered = normalizeAddress(email.toEmail || '')
+  if (!delivered) return []
+  const to = parseAddressList(email.recipient)
+  const cc = parseAddressList(email.cc)
+  if ([...to, ...cc].some((item) => normalizeAddress(item.address) === delivered)) return []
+
+  const sender = normalizeAddress(email.sendEmail || '')
+  const pick = (list: MailAddress[]) => {
+    const seen = new Set<string>()
+    return list.filter((item) => {
+      const key = normalizeAddress(item.address)
+      if (!key.includes('@') || key === sender || seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+  }
+  const fromTo = pick(to)
+  return fromTo.length ? fromTo : pick(cc)
 }
 
 /** 对应 mail-worker 的 emailConst.status 中与发件相关的状态 */

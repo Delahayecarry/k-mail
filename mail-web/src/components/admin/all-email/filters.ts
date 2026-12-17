@@ -11,7 +11,7 @@ export type SearchField = keyof typeof fieldLabels
 export const fields = Object.keys(fieldLabels) as SearchField[]
 
 export const statusLabels = {
-  all: 'sAll', receive: 'sReceive', unread: 'sUnread', send: 'sSend', delete: 'sDelete', noone: 'sNoone',
+  all: 'sAll', receive: 'sReceive', unread: 'sUnread', forward: 'sForward', send: 'sSend', delete: 'sDelete', noone: 'sNoone',
 } as const
 export type MailStatus = keyof typeof statusLabels
 export const matchLabels = { include: 'mInclude', left: 'mLeft', eq: 'mEq' } as const

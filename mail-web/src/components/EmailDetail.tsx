@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Clock,
   FileText,
+  Forward,
   Inbox,
   KeyRound,
   Languages,
@@ -53,6 +54,7 @@ import { SenderAvatar } from '@/components/SenderAvatar'
 import {
   describeSendFailure,
   isSentEmail,
+  originalRecipients,
   SEND_STATUS,
   sentRecipients,
   type MailAddress,
@@ -292,6 +294,8 @@ export function EmailDetail({
   const sent = Boolean(email && isSentEmail(email))
   const recipients = useMemo(() => (email && isSentEmail(email) ? sentRecipients(email) : null), [email])
   const primaryRecipient = recipients?.to[0] ?? recipients?.cc[0] ?? recipients?.bcc[0]
+  // 从其他邮箱转发进来的邮件：信头里的原收件人
+  const forwardedTo = useMemo(() => (email ? originalRecipients(email) : []), [email])
   const sendStatus = sent && email ? SEND_STATUS[Number(email.status)] : undefined
   const sendFailure = sent && email ? describeSendFailure(email.message) : null
   // 没有 text/plain 部分的邮件，由 HTML 正文转出纯文本
@@ -604,6 +608,26 @@ export function EmailDetail({
                     </button>
                   </div>
                 )}
+                {!sent && forwardedTo.length > 0 && (
+                  <div
+                    className="mt-1.5 flex min-w-0 items-start gap-1.5"
+                    title={t('forwardedHint')
+                      .replace('{to}', () => forwardedTo.map((item) => item.address).join(', '))
+                      .replace('{via}', () => email.toEmail)}
+                  >
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-semibold leading-4 text-accent-ink">
+                      <Forward className="h-3 w-3" strokeWidth={2} />
+                      {t('forwardedBadge')}
+                    </span>
+                    <RecipientChips
+                      label={t('originalTo')}
+                      list={forwardedTo}
+                      expanded={recipientsExpanded}
+                      onToggle={() => setRecipientsExpanded((v) => !v)}
+                      t={t}
+                    />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -631,7 +655,7 @@ export function EmailDetail({
                 ) : (
                   <span className="inline-flex min-w-0 items-center gap-1.5">
                     <Inbox className="h-3.5 w-3.5 shrink-0" />
-                    <span className="shrink-0">{t('to')}</span>
+                    <span className="shrink-0">{forwardedTo.length ? t('deliveredTo') : t('to')}</span>
                     <span className="truncate font-mono text-fg-2">{email.toEmail}</span>
                   </span>
                 )}
